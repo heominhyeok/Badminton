@@ -1617,13 +1617,20 @@ function leftYm(m){ let l = null; for (const [ym, r] of Object.entries(C.fmap[m.
 function lastPaid(m){ let l = null; for (const [ym, r] of Object.entries(C.fmap[m.id] || {})) if (r.kind === "납부" && (!l || ym > l)) l = ym; return l; }
 function statusSince(m){ const rows = C.fmap[m.id] || {}; let ym = C.ym; while (rows[ymAdd(ym, -1)]?.kind === m.status) ym = ymAdd(ym, -1); return ym; }
 // 아직 안 낸 가장 이른 달 (마지막으로 낸 달 다음 달, 지난 병가·출장 달은 건너뜀)
-function nextDue(m){
+// 낸 날 기준 들어갈 수 있는 가장 이른 달: 15일 전이면 그 달, 15일부터는 다음 달 (15일까지 안 낸 달은 미납)
+const payFloor = d => +d.slice(8, 10) >= 15 ? ymAdd(d.slice(0, 7), 1) : d.slice(0, 7);
+function nextDue(m, paidOn){
   const rows = C.fmap[m.id] || {}, lp = lastPaid(m);
-  if (!lp) return m.since && m.since > C.ym ? m.since : C.ym;
-  let ym = ymAdd(lp, 1);
-  while (ym < C.ym && ["병가", "출장"].includes(rows[ym]?.kind)) ym = ymAdd(ym, 1);
-  return ym;
+  let ym;
+  if (!lp) ym = m.since && m.since > C.ym ? m.since : C.ym;
+  else {
+    ym = ymAdd(lp, 1);
+    while (ym < C.ym && ["병가", "출장"].includes(rows[ym]?.kind)) ym = ymAdd(ym, 1);
+  }
+  const f = paidOn ? payFloor(paidOn) : "";
+  return f > ym ? f : ym;
 }
+const fsPaidOn = () => (FS.dep?.received_at || C.today || "").slice(0, 10);   // 회비 처리 창: 입금한 날 기준
 // 한 칸의 상태 → { k: paid|pre|unpaid|exempt|병가|출장|탈퇴|none|future, t: 보이는 글자 }
 function cellOf(m, ym){
   const r = (C.fmap[m.id] || {})[ym];
@@ -1826,7 +1833,7 @@ async function openFee(dep){
   $("fsSub").textContent = `입금 ${+dep.received_at.slice(5, 7)}/${+dep.received_at.slice(8, 10)} ${dep.received_at.slice(11, 16)} · ${dep.sender || "-"} ${won(dep.amount)}`;
   setFeeStart(); renderFs(); $("fSheet").classList.remove("hidden");
 }
-function setFeeStart(){ const m = FS.sel.length === 1 ? memberOf(FS.sel[0]) : null; FS.start = m ? nextDue(m) : C.ym; FS.year = FS.start.slice(0, 4); }
+function setFeeStart(){ const m = FS.sel.length === 1 ? memberOf(FS.sel[0]) : null; FS.start = m ? nextDue(m, fsPaidOn()) : C.ym; FS.year = FS.start.slice(0, 4); }
 const feePer = () => { const n = FS.sel.length; return n && FS.months % n === 0 ? FS.months / n : 0; };
 function candHtml(m, how){
   const lp = lastPaid(m);
@@ -1860,7 +1867,7 @@ function renderFs(){
     }).join("");
     $("fsSave").textContent = per === 1 ? `${m.name} · ${ymLab(FS.start)} 회비로 처리` : `${m.name} · ${ymLab(FS.start)}~${ymLab(last)} ${per}개월 처리`;
   } else if (n > 1 && per && !rem) {
-    $("fsMulti").innerHTML = FS.sel.map(id => { const m = memberOf(id), s = nextDue(m); return `<li><b>${esc(m.name)}</b> · ${ymLab(s)}${per > 1 ? `~${ymLab(ymAdd(s, per - 1))}` : ""}</li>`; }).join("");
+    $("fsMulti").innerHTML = FS.sel.map(id => { const m = memberOf(id), s = nextDue(m, fsPaidOn()); return `<li><b>${esc(m.name)}</b> · ${ymLab(s)}${per > 1 ? `~${ymLab(ymAdd(s, per - 1))}` : ""}</li>`; }).join("");
     $("fsSave").textContent = `${n}명 각 ${per}개월 처리`;
   } else $("fsSave").textContent = n ? "회비로 처리" : "회원을 골라주세요";
   $("fsSave").disabled = !n || !per || !!rem;
@@ -1882,7 +1889,7 @@ $("fsYNext").addEventListener("click", () => { FS.year = String(+FS.year + 1); r
 $("fsGuest").addEventListener("click", () => { $("fSheet").classList.add("hidden"); openManual(FS.dep); });
 $("fsSave").addEventListener("click", async () => {
   const per = feePer(), one = FS.sel.length === 1;
-  const items = FS.sel.map(id => ({ member_id: id, start: one ? FS.start : nextDue(memberOf(id)), months: per }));
+  const items = FS.sel.map(id => ({ member_id: id, start: one ? FS.start : nextDue(memberOf(id), fsPaidOn()), months: per }));
   $("fsSave").disabled = true;
   try {
     const r = await api("/api/admin/fees/pay", { deposit_id: FS.dep.id, items });

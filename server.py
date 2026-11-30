@@ -1311,7 +1311,7 @@ def auto_fee(con, dep_id, sender, amount):
     if not amount or amount < fee:
         return None
     mems = [dict(r) for r in con.execute("SELECT id, name, status, since FROM member WHERE status<>'탈퇴'")]
-    plan = club.plan_fee(sender, amount, fee, mems, member_rows(con), this_ym())
+    plan = club.plan_fee(sender, amount, fee, mems, member_rows(con), this_ym(), today())
     if not plan:
         return None
     for mid, yms in plan:

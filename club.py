@@ -180,9 +180,17 @@ def first_due(since, joined_at=None):
     return since
 
 
-def next_due(rows, today_ym, since=None):
+def pay_floor(paid_on):
+    """이 날 낸 회비가 들어갈 수 있는 가장 이른 달 (사용자 규칙)
+    그 달 15일 전까지 안 낸 달은 무조건 미납 → 15일 전에 내면 그 달부터, 15일부터는 다음 달부터"""
+    ym = paid_on[:7]
+    return ym_add(ym, 1) if int(paid_on[8:10]) >= 15 else ym
+
+
+def next_due(rows, today_ym, since=None, paid_on=None):
     """아직 안 낸 가장 이른 달. rows = {ym: kind}
-    마지막으로 낸 달 다음 달부터 (지난 병가·출장 달은 건너뜀). 낸 적 없으면 이번 달 (회원 시작 달이 더 늦으면 그 달)"""
+    마지막으로 낸 달 다음 달부터 (지난 병가·출장 달은 건너뜀). 낸 적 없으면 이번 달 (회원 시작 달이 더 늦으면 그 달)
+    paid_on(낸 날)이 있으면 pay_floor 보다 이르지 않게 — 15일 넘겨 안 낸 달은 미납으로 남기고 건너뜀"""
     paid = [ym for ym, k in rows.items() if k == '납부']
     if not paid:
         ym = max(today_ym, since or today_ym)
@@ -190,7 +198,7 @@ def next_due(rows, today_ym, since=None):
         ym = ym_add(max(paid), 1)
         while ym < today_ym and rows.get(ym) in ('병가', '출장'):
             ym = ym_add(ym, 1)
-    return ym
+    return max(ym, pay_floor(paid_on)) if paid_on else ym
 
 
 def mentioned_month(text, today_ym):
@@ -204,12 +212,13 @@ def mentioned_month(text, today_ym):
     return f'{y}-{mo:02d}'
 
 
-def plan_fee(sender, amount, fee, members, rows_by_member, today_ym):
+def plan_fee(sender, amount, fee, members, rows_by_member, today_ym, paid_on=None):
     """자동 처리 계획 [(member_id, [ym…])] 또는 None(판단 불가 → 관리자가 직접: '미정')
     members: [{id, name, status}] (탈퇴 제외), rows_by_member: {id: {ym: kind}}
     - 보낸 사람 표시 안에 들어 있는 회원 이름을 모두 찾음 (두 사람 이름이 같이 올 수 있음)
     - 금액 ÷ 회비 = 전체 개월 수, 사람 수로 똑같이 나눔 (안 나누어떨어지면 미정)
-    - '11월' 같은 달이 적혀 있으면 그 달부터, 없으면 각자 아직 안 낸 가장 이른 달부터"""
+    - '11월' 같은 달이 적혀 있으면 그 달부터, 없으면 각자 아직 안 낸 가장 이른 달부터
+      (paid_on 이 15일 이후면 그 달은 건너뛰고 다음 달부터 — pay_floor)"""
     if not amount or not fee or amount % fee:
         return None
     s = re.sub(r'\s+', '', sender or '')
@@ -226,7 +235,7 @@ def plan_fee(sender, amount, fee, members, rows_by_member, today_ym):
     plan = []
     for m in found:
         rows = rows_by_member.get(m['id'], {})
-        start = want or next_due(rows, today_ym, m.get('since'))
+        start = want or next_due(rows, today_ym, m.get('since'), paid_on)
         yms = ym_range(start, per)
         if any(rows.get(ym) == '납부' for ym in yms):   # 이미 낸 달과 겹치면 미정
             return None
