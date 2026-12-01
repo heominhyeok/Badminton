@@ -645,9 +645,24 @@ def admin_book(h, q, d):
         items = [dict(r) for r in con.execute('SELECT id, date, kind, title, amount, src, at, in_bal FROM ledger WHERE date=? ORDER BY id', (date,))]
         balance = balance_at(con, now())
         mon = {r['kind']: r['s'] for r in con.execute('SELECT kind, SUM(amount) s FROM ledger WHERE substr(date,1,7)=? GROUP BY kind', (date[:7],))}
+        # 월별 수입·지출 (내역 있는 달 + 이번 달, 최근 순)
+        months = {this_ym(): {'ym': this_ym(), 'in': 0, 'out': 0}}
+        for r in con.execute('SELECT substr(date,1,7) ym, kind, SUM(amount) s FROM ledger GROUP BY 1, 2'):
+            months.setdefault(r['ym'], {'ym': r['ym'], 'in': 0, 'out': 0})['in' if r['kind'] == '수입' else 'out'] = r['s']
     h.json({'date': date, 'items': items,
             'in': sum(i['amount'] for i in items if i['kind'] == '수입'), 'out': sum(i['amount'] for i in items if i['kind'] == '지출'),
-            'month_in': mon.get('수입', 0), 'month_out': mon.get('지출', 0), 'balance': balance})
+            'month_in': mon.get('수입', 0), 'month_out': mon.get('지출', 0), 'balance': balance,
+            'months': sorted(months.values(), key=lambda m: m['ym'], reverse=True)[:24]})
+
+
+def admin_book_month(h, q, d):
+    """통장관리: 한 달 수입·지출 전체 목록 (월별 모달)"""
+    month = q.get('month') or this_ym()
+    if not re.fullmatch(r'\d{4}-\d{2}', month): raise ApiError('달이 잘못됐어요')
+    with db() as con:
+        items = [dict(r) for r in con.execute('SELECT id, date, kind, title, amount, src, at, in_bal FROM ledger WHERE substr(date,1,7)=? ORDER BY date, id', (month,))]
+    h.json({'month': month, 'items': items,
+            'in': sum(i['amount'] for i in items if i['kind'] == '수입'), 'out': sum(i['amount'] for i in items if i['kind'] == '지출')})
 
 
 def admin_book_save(h, q, d):
@@ -1278,6 +1293,16 @@ def set_roles(con, roles):
     con.execute("INSERT OR REPLACE INTO setting(key, value) VALUES ('roles', ?)", (json.dumps(roles, ensure_ascii=False),))
 
 
+def back_to_active(con, ids):
+    """회비가 들어온 병가·출장 회원은 상태를 '활동'으로 (사용자 결정 2026-12-01). 바꾼 사람이 있으면 ' (병가 해제: 홍길동)'"""
+    done = []
+    for mid in ids:
+        m = con.execute("SELECT name, status FROM member WHERE id=? AND status IN ('병가','출장')", (mid,)).fetchone()
+        if m:
+            con.execute("UPDATE member SET status='활동' WHERE id=?", (mid,)); done.append(f"{m['status']} 해제: {m['name']}")
+    return f" ({', '.join(done)})" if done else ''
+
+
 def fill_status_months(con):
     """병가·출장 중인 회원은 그 상태가 이어지는 달을 기록으로 채움 (지난 달이 '미납'으로 보이지 않게)"""
     ym_now = this_ym()
@@ -1321,6 +1346,7 @@ def auto_fee(con, dep_id, sender, amount):
     if not amount or amount < fee:
         return None
     mems = [dict(r) for r in con.execute("SELECT id, name, status, since FROM member WHERE status<>'탈퇴'")]
+    fill_status_months(con)       # 병가·출장 달을 먼저 기록 → 이번 달 회비면 그 칸을 납부로 바꿈
     plan = club.plan_fee(sender, amount, fee, mems, member_rows(con), this_ym(), today())
     if not plan:
         return None
@@ -1328,7 +1354,7 @@ def auto_fee(con, dep_id, sender, amount):
         for ym in yms:
             con.execute('INSERT OR REPLACE INTO fee(member_id, ym, kind, paid_on, amount, deposit_id) VALUES (?,?,?,?,?,?)',
                         (mid, ym, '납부', today(), fee, dep_id))
-    note = club.plan_text(plan, {m['id']: m['name'] for m in mems}, this_ym())
+    note = club.plan_text(plan, {m['id']: m['name'] for m in mems}, this_ym()) + back_to_active(con, [mid for mid, _ in plan])
     con.execute('UPDATE deposit SET fee_note=? WHERE id=?', (note, dep_id))
     sync_since(con, [mid for mid, _ in plan])
     return note
@@ -1425,6 +1451,7 @@ def admin_fee_pay(h, q, d):
     if not items: raise ApiError('회원을 골라주세요')
     fee = club_fee()
     with LOCK, db() as con:
+        fill_status_months(con)   # 병가 해제 전에 그동안의 병가·출장 달을 기록으로 남김
         paid_on = today()
         if dep_id:
             dep = con.execute('SELECT received_at, guest_id, fee_note FROM deposit WHERE id=?', (dep_id,)).fetchone()
@@ -1446,7 +1473,7 @@ def admin_fee_pay(h, q, d):
             for ym in yms:
                 con.execute('INSERT OR REPLACE INTO fee(member_id, ym, kind, paid_on, amount, deposit_id) VALUES (?,?,?,?,?,?)',
                             (mid, ym, '납부', paid_on, fee, dep_id))
-        note = club.plan_text(plan, names, this_ym())
+        note = club.plan_text(plan, names, this_ym()) + (back_to_active(con, list(names)) if dep_id else '')
         if dep_id: con.execute('UPDATE deposit SET fee_note=? WHERE id=?', (note, dep_id))
         sync_since(con, list(names))
     h.json({'ok': True, 'note': note})
@@ -1663,6 +1690,7 @@ ROUTES = {
     ('GET', '/api/admin/balance/months'): admin_balance_months,
     ('POST', '/api/admin/balance/month'): admin_balance_month_set,
     ('GET', '/api/admin/book'): admin_book,
+    ('GET', '/api/admin/book/month'): admin_book_month,
     ('POST', '/api/admin/book/save'): admin_book_save,
     ('POST', '/api/admin/book/delete'): admin_book_delete,
     ('POST', '/api/hook/deposit'): hook_deposit,

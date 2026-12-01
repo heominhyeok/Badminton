@@ -349,6 +349,13 @@
   .bk-sum{display:flex;gap:18px;font-size:14px;font-weight:600;margin-top:8px}
   .bk-sum b{font-size:19px;margin-left:4px}
   .bk-list .amt{font-size:15px;font-weight:700;flex:none}
+  .bk-months{display:flex;gap:8px;overflow-x:auto;margin:0 0 10px;padding-bottom:2px;flex:none;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+  .bk-months::-webkit-scrollbar{display:none}
+  .bk-mon{flex:0 0 auto;min-width:118px;border:0;border-radius:12px;background:var(--field);padding:10px 12px;text-align:left;color:var(--ink);cursor:pointer}
+  .bk-mon b{display:block;font-size:14px;font-weight:800;margin-bottom:4px}
+  .bk-mon span{display:block;font-size:12px;font-weight:700;white-space:nowrap}
+  .bk-mon .in{color:var(--green)} .bk-mon .out{color:var(--coral)}
+  .bm-day{list-style:none;font-size:12px;font-weight:700;color:var(--sub);padding:12px 2px 4px}
   .bk-list .amt.in{color:var(--green)} .bk-list .amt.out{color:var(--coral)}
   .bk-list .kd{font-size:11px;font-weight:700;padding:3px 7px;border-radius:999px;flex:none}
   .bk-list .kd.in{background:var(--green-soft);color:var(--green)} .bk-list .kd.out{background:var(--coral-soft);color:var(--coral)}
@@ -753,6 +760,7 @@
       <div class="mv hidden" id="dvBook">
         <div class="bk-bal"><span>통장 잔액</span><b class="num" id="bkBal">-</b></div>
         <button type="button" class="cm-btn in-book" id="cmBtn"><span>달별 확정 잔액</span><small id="cmBtnSub"></small><b>›</b></button>
+        <div class="bk-months" id="bkMonths" aria-label="월별 수입·지출"></div>
         <div class="datebar">
           <button type="button" id="bkPrev" aria-label="전날">‹</button>
           <label><span id="bkLabel"></span><span class="today hidden" id="bkToday">오늘</span><input type="date" id="bkInput" aria-label="날짜 선택"></label>
@@ -1014,6 +1022,16 @@
 </div>
 
 <!-- 달별 확정 잔액 -->
+<!-- 통장관리 월별: 한 달 수입·지출 목록 -->
+<div class="sheet-bg hidden" id="bmSheet">
+  <div class="sheet tall" role="dialog" aria-modal="true" aria-labelledby="bmTitle">
+    <h3 id="bmTitle"></h3>
+    <p class="bk-sum" style="margin:0 0 6px"><span>수입 <b class="num" id="bmIn" style="color:var(--green)">0원</b></span><span>지출 <b class="num" id="bmOut" style="color:var(--coral)">0원</b></span></p>
+    <ul class="list ss-list bk-list" id="bmList"></ul>
+    <button class="sheet-close" type="button" id="bmClose">닫기</button>
+  </div>
+</div>
+
 <div class="sheet-bg hidden" id="cmSheet">
   <div class="sheet tall" role="dialog" aria-modal="true" aria-labelledby="cmTitle">
     <h3 id="cmTitle">달별 확정 잔액</h3>
@@ -1741,7 +1759,7 @@ $("board").addEventListener("click", e => {
   openCell(memberOf(+b.dataset.bm), b.dataset.ym);
 });
 // 시트 바깥(어두운 곳)·닫기 버튼으로 닫기
-for (const [sheet, close] of [["memSheet", "msClose"], ["cSheet", "csClose"], ["fSheet", "fsClose"], ["xSheet", "xClose"], ["rSheet", "rClose"], ["bkSheet", "bkClose"], ["cmSheet", "cmClose"]]) {
+for (const [sheet, close] of [["memSheet", "msClose"], ["cSheet", "csClose"], ["fSheet", "fsClose"], ["xSheet", "xClose"], ["rSheet", "rClose"], ["bkSheet", "bkClose"], ["cmSheet", "cmClose"], ["bmSheet", "bmClose"]]) {
   $(sheet).addEventListener("click", e => { if (e.target.id === sheet) $(sheet).classList.add("hidden"); });
   $(close).addEventListener("click", () => $(sheet).classList.add("hidden"));
 }
@@ -2153,6 +2171,7 @@ async function loadBook(){
   try {
     const r = await api(`/api/admin/book?date=${BK.date}`);
     BK.items = r.items; loadMonths();
+    $("bkMonths").innerHTML = (r.months || []).map(m => `<button type="button" class="bk-mon" data-bym="${m.ym}"><b>${m.ym.slice(0, 4) !== r.date.slice(0, 4) ? m.ym.slice(2, 4) + "년 " : ""}${+m.ym.slice(5)}월</b><span class="in num">+${won(m.in)}</span><span class="out num">−${won(m.out)}</span></button>`).join("");
     $("bkBal").textContent = r.balance === null ? "설정 › 계좌 관리에서 잔액을 맞춰주세요" : won(r.balance);
     $("bkBal").style.fontSize = r.balance === null ? "13px" : "";
     $("bkLabel").textContent = shortDate(r.date); $("bkInput").value = r.date;
@@ -2183,6 +2202,27 @@ function openBook(x){
   bkDateShow(); $("bkSheet").classList.remove("hidden");
 }
 $("bkAdd").addEventListener("click", () => openBook());
+/* 월별 → 모달로 그 달 수입·지출 목록 (날짜별로 묶음) */
+const bkRow = x => `<li class="item" data-bk="${x.id}">
+        <span class="kd ${x.kind === "수입" ? "in" : "out"}">${x.kind}</span>
+        <span class="who"><b>${esc(x.title)}</b><span>${x.src === "bank" ? `${x.kind === "수입" ? "입금" : "출금"} 알림 · ${x.at.slice(11, 16)}` : x.in_bal ? "직접 적음" : "직접 적음 · 잔액엔 이미 반영"}</span></span>
+        <span class="amt num ${x.kind === "수입" ? "in" : "out"}">${x.kind === "수입" ? "+" : "−"}${won(x.amount)}</span>
+      </li>`;
+let BM = { month: "", items: [] };
+async function openBookMonth(ym){
+  try {
+    const r = await api(`/api/admin/book/month?month=${ym}`);
+    BM = { month: ym, items: r.items };
+    $("bmTitle").textContent = `${ym.slice(0, 4)}년 ${+ym.slice(5)}월 통장 내역`;
+    $("bmIn").textContent = won(r.in); $("bmOut").textContent = won(r.out);
+    let day = "", html = "";
+    for (const x of r.items) { if (x.date !== day) { day = x.date; html += `<li class="bm-day">${shortDate(day)}</li>`; } html += bkRow(x); }
+    $("bmList").innerHTML = html || `<li class="empty"><div><b>이 달 내역이 없어요</b></div></li>`;
+    $("bmSheet").classList.remove("hidden");
+  } catch (e) { adminFail(e); }
+}
+$("bkMonths").addEventListener("click", e => { const b = e.target.closest("[data-bym]"); if (b) openBookMonth(b.dataset.bym); });
+$("bmList").addEventListener("click", e => { const li = e.target.closest("[data-bk]"); if (!li || ME?.viewer) return; $("bmSheet").classList.add("hidden"); openBook(BM.items.find(x => x.id === +li.dataset.bk)); });
 $("bkList").addEventListener("click", e => { const li = e.target.closest("[data-bk]"); if (!li || ME?.viewer) return; openBook(BK.items.find(x => x.id === +li.dataset.bk)); });
 $("bkdPrev").addEventListener("click", () => { BK.d = addDays(BK.d, -1); bkDateShow(); });
 $("bkdNext").addEventListener("click", () => { BK.d = addDays(BK.d, 1); bkDateShow(); });
