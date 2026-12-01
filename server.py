@@ -1451,6 +1451,21 @@ def admin_fee_set(h, q, d):
     h.json({'ok': True})
 
 
+def admin_fee_undo(h, q, d):
+    """입금 알림의 회비 처리 취소: 그 알림으로 들어간 회비 기록을 지우고 '미정'으로 되돌림 (입금 기록·잔액은 그대로)
+    → 회비로 처리 창에서 다시 나눠 처리"""
+    dep_id = d.get('deposit_id')
+    with LOCK, db() as con:
+        dep = con.execute('SELECT fee_note FROM deposit WHERE id=?', (dep_id,)).fetchone()
+        if not dep: raise ApiError('입금 알림을 찾을 수 없어요', 404)
+        if not dep['fee_note']: raise ApiError('회비로 처리된 입금이 아니에요')
+        mids = [r[0] for r in con.execute("SELECT DISTINCT member_id FROM fee WHERE deposit_id=? AND kind='납부'", (dep_id,))]
+        n = con.execute("DELETE FROM fee WHERE deposit_id=? AND kind='납부'", (dep_id,)).rowcount
+        con.execute('UPDATE deposit SET fee_note=NULL WHERE id=?', (dep_id,))
+        if mids: sync_since(con, mids)
+    h.json({'ok': True, 'fees': n})
+
+
 def admin_fee_pay(h, q, d):
     """입금 알림(또는 직접)으로 회비 처리: items = [{member_id, start, months}]"""
     items, dep_id = d.get('items') or [], d.get('deposit_id')
@@ -1687,6 +1702,7 @@ ROUTES = {
     ('POST', '/api/admin/roles/delete'): admin_role_delete,
     ('POST', '/api/admin/fees/set'): admin_fee_set,
     ('POST', '/api/admin/fees/pay'): admin_fee_pay,
+    ('POST', '/api/admin/fees/undo'): admin_fee_undo,
     ('POST', '/api/admin/club/import'): admin_club_import,
     ('GET', '/api/admin/club/export'): admin_club_export,
     ('GET', '/api/admin/club/report'): admin_club_report,

@@ -225,13 +225,25 @@ def plan_fee(sender, amount, fee, members, rows_by_member, today_ym, paid_on=Non
     found = [m for m in members if m['name'] and m['name'] in s]
     found = [m for m in found if not any(o is not m and m['name'] in o['name'] and m['name'] != o['name'] for o in found)]
     names = [m['name'] for m in found]
-    if not found or len(set(names)) != len(names):      # 못 찾았거나 동명이인 → 미정
+    if len(set(names)) != len(names):                    # 동명이인 → 미정
+        return None
+    # 성 없이 이름만 붙여 보낸 사람도 찾음 ('홍길동길순' → 홍길동 + 홍길순). 성 붙은 이름을 뺀 나머지에서만 봄
+    rest = s
+    for n in sorted(names, key=len, reverse=True): rest = rest.replace(n, '')
+    rest = re.sub(r'\d{1,2}월|회비|선납', '', rest)
+    given = [m for m in members if m not in found and len(m['name'] or '') >= 3 and m['name'][1:] in rest]
+    keys = [m['name'][1:] for m in given]
+    if len(set(keys)) != len(keys):                      # 이름만 같은 사람이 둘 이상 → 미정
+        return None
+    given = [m for m in given if not any(o is not m and m['name'][1:] in o['name'][1:] for o in given)]
+    found += given
+    if not found:
         return None
     total = amount // fee
     if total % len(found) or total // len(found) > 12:
         return None
     per = total // len(found)
-    want = mentioned_month(re.sub('|'.join(map(re.escape, names)), '', s), today_ym)
+    want = mentioned_month(re.sub('|'.join(map(re.escape, names + keys)), '', s) if names + keys else s, today_ym)
     plan = []
     for m in found:
         rows = rows_by_member.get(m['id'], {})
