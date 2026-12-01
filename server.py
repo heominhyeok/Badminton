@@ -734,7 +734,7 @@ def hook_deposit(h, q, d):
         raise ApiError('키가 맞지 않아요', 403)
     sender, amount, balance, acct = parse_deposit(raw)
     # 입금은 '모임통장' 알림만 봄 (예: 제목 '모임통장 입금 25,000원' 본문 '홍길동 → 모임통장(9473)')
-    # 개인 통장 입금('입금 100,000원 홍길동 → 입출금통장(8322)')은 무시. 출금은 그대로 기록 (사용자 결정 2026-12-01)
+    # 개인 통장 입금('입금 100,000원 홍길동 → 입출금통장(8322)')은 무시. 출금도 아래에서 모임통장 것만 (사용자 결정 2026-12-01)
     if sender is not None and '모임통장' not in raw:
         hook_log(f'무시(모임통장 아님 {acct}) | {raw[:200]}')
         return h.json({'ok': True, 'result': '모임통장 입금이 아니라서 무시했어요'})
@@ -752,6 +752,9 @@ def hook_deposit(h, q, d):
         return h.json({'ok': True, 'result': f'{bank_income_title(sender)} {amount:,}원을 수입으로 기록했어요'})
     if sender is None:
         w = parse_withdraw(raw)
+        if w and '모임통장' not in raw:      # 출금도 모임통장 것만 (개인 통장 출금은 무시, 사용자 결정 2026-12-01)
+            hook_log(f'무시(모임통장 출금 아님) | {raw[:200]}')
+            return h.json({'ok': True, 'result': '모임통장 출금이 아니라서 무시했어요'})
         if w:
             with LOCK, db() as con:
                 t = now()
