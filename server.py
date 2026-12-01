@@ -740,6 +740,9 @@ def hook_deposit(h, q, d):
         return h.json({'ok': True, 'result': '모임통장 입금이 아니라서 무시했어요'})
     if sender is None:
         bi = parse_bank_income(raw)
+        if bi and '모임통장' not in raw:     # 이자·캐시백도 모임통장 것만 (사용자 결정 2026-12-01)
+            hook_log(f'무시(모임통장 이자 아님) | {raw[:200]}')
+            return h.json({'ok': True, 'result': '모임통장 이자가 아니라서 무시했어요'})
         if bi:
             sender, amount, balance, acct = bi[0], bi[1], None, None
     if sender is not None and bank_income_title(sender) and amount:

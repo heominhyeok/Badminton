@@ -349,12 +349,12 @@
   .bk-sum{display:flex;gap:18px;font-size:14px;font-weight:600;margin-top:8px}
   .bk-sum b{font-size:19px;margin-left:4px}
   .bk-list .amt{font-size:15px;font-weight:700;flex:none}
-  .bk-months{display:flex;gap:8px;overflow-x:auto;margin:0 0 10px;padding-bottom:2px;flex:none;-webkit-overflow-scrolling:touch;scrollbar-width:none}
-  .bk-months::-webkit-scrollbar{display:none}
-  .bk-mon{flex:0 0 auto;min-width:118px;border:0;border-radius:12px;background:var(--field);padding:10px 12px;text-align:left;color:var(--ink);cursor:pointer}
-  .bk-mon b{display:block;font-size:14px;font-weight:800;margin-bottom:4px}
-  .bk-mon span{display:block;font-size:12px;font-weight:700;white-space:nowrap}
-  .bk-mon .in{color:var(--green)} .bk-mon .out{color:var(--coral)}
+  .bk-mcard{position:relative;display:block;width:100%;border:0;border-radius:14px;background:var(--field);padding:12px 40px 12px 16px;margin:0 0 14px;text-align:left;color:var(--ink);cursor:pointer;flex:none}
+  .bk-mcard .t{font-size:13px;font-weight:700;color:var(--sub)}
+  .bk-mcard .bk-sum{margin-top:4px} .bk-mcard .bk-sum b{font-size:17px}
+  .bk-mcard .in{color:var(--green)} .bk-mcard .out{color:var(--coral)}
+  .bk-mcard .go{position:absolute;right:16px;top:50%;transform:translateY(-50%);font-size:18px;color:var(--sub)}
+  .bk-mbar{margin-bottom:8px}
   .bm-day{list-style:none;font-size:12px;font-weight:700;color:var(--sub);padding:12px 2px 4px}
   .bk-list .amt.in{color:var(--green)} .bk-list .amt.out{color:var(--coral)}
   .bk-list .kd{font-size:11px;font-weight:700;padding:3px 7px;border-radius:999px;flex:none}
@@ -760,7 +760,12 @@
       <div class="mv hidden" id="dvBook">
         <div class="bk-bal"><span>통장 잔액</span><b class="num" id="bkBal">-</b></div>
         <button type="button" class="cm-btn in-book" id="cmBtn"><span>달별 확정 잔액</span><small id="cmBtnSub"></small><b>›</b></button>
-        <div class="bk-months" id="bkMonths" aria-label="월별 수입·지출"></div>
+        <div class="datebar bk-mbar">
+          <button type="button" id="bmPrev" aria-label="이전 달">‹</button>
+          <label><span id="bmLabel"></span><span class="today hidden" id="bmNow">이번 달</span></label>
+          <button type="button" id="bmNext" aria-label="다음 달">›</button>
+        </div>
+        <button type="button" class="bk-mcard" id="bmCard"><span class="t">이달 통장 내역</span><span class="bk-sum"><span>수입 <b class="num in" id="bmCIn">0원</b></span><span>지출 <b class="num out" id="bmCOut">0원</b></span></span><b class="go">›</b></button>
         <div class="datebar">
           <button type="button" id="bkPrev" aria-label="전날">‹</button>
           <label><span id="bkLabel"></span><span class="today hidden" id="bkToday">오늘</span><input type="date" id="bkInput" aria-label="날짜 선택"></label>
@@ -2171,7 +2176,7 @@ async function loadBook(){
   try {
     const r = await api(`/api/admin/book?date=${BK.date}`);
     BK.items = r.items; loadMonths();
-    $("bkMonths").innerHTML = (r.months || []).map(m => `<button type="button" class="bk-mon" data-bym="${m.ym}"><b>${m.ym.slice(0, 4) !== r.date.slice(0, 4) ? m.ym.slice(2, 4) + "년 " : ""}${+m.ym.slice(5)}월</b><span class="in num">+${won(m.in)}</span><span class="out num">−${won(m.out)}</span></button>`).join("");
+    loadBookMonth();
     $("bkBal").textContent = r.balance === null ? "설정 › 계좌 관리에서 잔액을 맞춰주세요" : won(r.balance);
     $("bkBal").style.fontSize = r.balance === null ? "13px" : "";
     $("bkLabel").textContent = shortDate(r.date); $("bkInput").value = r.date;
@@ -2208,7 +2213,19 @@ const bkRow = x => `<li class="item" data-bk="${x.id}">
         <span class="who"><b>${esc(x.title)}</b><span>${x.src === "bank" ? `${x.kind === "수입" ? "입금" : "출금"} 알림 · ${x.at.slice(11, 16)}` : x.in_bal ? "직접 적음" : "직접 적음 · 잔액엔 이미 반영"}</span></span>
         <span class="amt num ${x.kind === "수입" ? "in" : "out"}">${x.kind === "수입" ? "+" : "−"}${won(x.amount)}</span>
       </li>`;
-let BM = { month: "", items: [] };
+/* 월별: 처음엔 이번 달, ‹ › 로 다른 달. 카드 누르면 그 달 목록 모달 */
+let BM = { month: "", items: [] }, BMYM = "";
+const thisYm = () => new Date().toLocaleDateString("sv-SE").slice(0, 7);
+async function loadBookMonth(){
+  BMYM = BMYM || thisYm();
+  $("bmLabel").textContent = `${BMYM.slice(0, 4)}년 ${+BMYM.slice(5)}월`;
+  $("bmNow").classList.toggle("hidden", BMYM !== thisYm());
+  try { const r = await api(`/api/admin/book/month?month=${BMYM}`); $("bmCIn").textContent = won(r.in); $("bmCOut").textContent = won(r.out); }
+  catch (e) { adminFail(e); }
+}
+$("bmPrev").addEventListener("click", () => { BMYM = ymAdd(BMYM, -1); loadBookMonth(); });
+$("bmNext").addEventListener("click", () => { BMYM = ymAdd(BMYM, 1); loadBookMonth(); });
+$("bmCard").addEventListener("click", () => openBookMonth(BMYM));
 async function openBookMonth(ym){
   try {
     const r = await api(`/api/admin/book/month?month=${ym}`);
@@ -2221,7 +2238,6 @@ async function openBookMonth(ym){
     $("bmSheet").classList.remove("hidden");
   } catch (e) { adminFail(e); }
 }
-$("bkMonths").addEventListener("click", e => { const b = e.target.closest("[data-bym]"); if (b) openBookMonth(b.dataset.bym); });
 $("bmList").addEventListener("click", e => { const li = e.target.closest("[data-bk]"); if (!li || ME?.viewer) return; $("bmSheet").classList.add("hidden"); openBook(BM.items.find(x => x.id === +li.dataset.bk)); });
 $("bkList").addEventListener("click", e => { const li = e.target.closest("[data-bk]"); if (!li || ME?.viewer) return; openBook(BK.items.find(x => x.id === +li.dataset.bk)); });
 $("bkdPrev").addEventListener("click", () => { BK.d = addDays(BK.d, -1); bkDateShow(); });
