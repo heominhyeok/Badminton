@@ -957,7 +957,7 @@
       <button type="button" class="chip" data-k="병가">병가</button>
       <button type="button" class="chip" data-k="출장">출장</button>
       <button type="button" class="chip" data-k="탈퇴">탈퇴</button>
-      <button type="button" class="chip" data-k="">미납</button>
+      <button type="button" class="chip" data-k="" id="csClear">미납</button>
     </div>
     <div class="mdate" id="csDateRow" style="margin-top:8px"><span>납부일</span><button type="button" id="csPrev" aria-label="전날">‹</button><b id="csDate"></b><button type="button" id="csNext" aria-label="다음날">›</button></div>
     <button class="cta" type="button" id="csSave" style="margin-top:12px">저장</button>
@@ -1800,7 +1800,9 @@ function openCell(m, ym){
   $("csSub").textContent = r?.kind === "납부" && r.paid_on ? `${+r.paid_on.slice(5, 7)}/${+r.paid_on.slice(8, 10)} 납부${r.paid_on.slice(0, 7) < ym ? " (선납)" : ""}` : "이 달 회비 상태를 골라주세요";
   renderCs(); $("cSheet").classList.remove("hidden");
 }
+const csClearLabel = () => CS.ym > C.ym ? "취소" : "미납";   // 다음 달 이후는 '취소'(지우면 - 로 보임), 이번 달·지난 달은 '미납'
 function renderCs(){
+  $("csClear").textContent = csClearLabel();
   document.querySelectorAll("#csKinds [data-k]").forEach(b => b.classList.toggle("on", b.dataset.k === CS.kind));
   $("csDateRow").classList.toggle("hidden", CS.kind !== "납부");
   $("csDate").textContent = shortDate(CS.date);
@@ -1811,7 +1813,7 @@ $("csNext").addEventListener("click", () => { CS.date = addDays(CS.date, 1); ren
 $("csSave").addEventListener("click", async () => {
   try {
     await api("/api/admin/fees/set", { member_id: CS.m.id, ym: CS.ym, kind: CS.kind, paid_on: CS.date });
-    $("cSheet").classList.add("hidden"); toast(`${CS.m.name} ${+CS.ym.slice(5)}월을 ${({ 납부: "납부로", 병가: "병가로", 출장: "출장으로", 탈퇴: "탈퇴로" })[CS.kind] || "미납으로"}바꿨어요`); loadClub();
+    $("cSheet").classList.add("hidden"); toast(CS.kind || csClearLabel() === "미납" ? `${CS.m.name} ${+CS.ym.slice(5)}월을 ${({ 납부: "납부로", 병가: "병가로", 출장: "출장으로", 탈퇴: "탈퇴로" })[CS.kind] || "미납으로"} 바꿨어요` : `${CS.m.name} ${+CS.ym.slice(5)}월 기록을 취소했어요`); loadClub();
   } catch (e) { adminFail(e); }
 });
 
@@ -2127,8 +2129,13 @@ $("dList").addEventListener("click", async e => {
     const li = e.target.closest("[data-dep]"); if (!li) return;
     return openDeposit(DEPS[li.dataset.dep]);
   }
-  if (!b.classList.contains("arm")) { b.classList.add("arm"); b.textContent = "삭제"; setTimeout(() => { b.classList.remove("arm"); b.textContent = "✕"; }, 2500); return; }
-  try { await api("/api/admin/deposits/delete", { id: +b.dataset.ddel }); toast("알림을 삭제했어요"); loadDeposits(); }
+  const dx = DEPS[b.closest("[data-dep]")?.dataset.dep];
+  if (!b.classList.contains("arm")) { b.classList.add("arm"); b.textContent = dx?.fee_note ? "회비도 삭제" : "삭제"; setTimeout(() => { b.classList.remove("arm"); b.textContent = "✕"; }, 2500); return; }
+  try {
+    const r = await api("/api/admin/deposits/delete", { id: +b.dataset.ddel });
+    toast(r.fees ? `알림과 회비 기록(${dx?.fee_note || r.fees + "개월"})을 삭제했어요` : "알림을 삭제했어요"); loadDeposits();
+    if (r.fees && typeof loadClub === "function") loadClub();
+  }
   catch (err) { adminFail(err); }
 });
 $("pvPrev").addEventListener("click", () => { DP.date = addDays(DP.date, -1); DP.page = 1; loadDeposits(); });

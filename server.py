@@ -824,10 +824,15 @@ def admin_deposit_search(h, q, d):
 
 
 def admin_deposit_delete(h, q, d):
-    """입금 알림 기록 한 줄 삭제 (슈퍼 관리자만). 기록만 지우고 신청 상태는 그대로"""
+    """입금 알림 기록 한 줄 삭제 (슈퍼 관리자만). 게스트 신청 상태는 그대로,
+    이 알림으로 처리된 회비(fee.deposit_id)는 같이 지움 — 잘못 온 알림이면 회비 현황에서도 빠지게"""
+    dep_id = d.get('id')
     with LOCK, db() as con:
-        con.execute('DELETE FROM deposit WHERE id=?', (d.get('id'),))
-    h.json({'ok': True})
+        mids = [r[0] for r in con.execute("SELECT DISTINCT member_id FROM fee WHERE deposit_id=? AND kind='납부'", (dep_id,))]
+        fees = con.execute("DELETE FROM fee WHERE deposit_id=? AND kind='납부'", (dep_id,)).rowcount
+        con.execute('DELETE FROM deposit WHERE id=?', (dep_id,))
+        if mids: sync_since(con, mids)
+    h.json({'ok': True, 'fees': fees})
 
 
 # ── 관리자 폰 알림 (웹 푸시) ─────────────────────────
