@@ -351,7 +351,8 @@
   .bk-list .amt{font-size:15px;font-weight:700;flex:none}
   .fs-done{background:var(--field);border-radius:12px;padding:12px 14px;margin:4px 0 10px}
   .fs-done p{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--sub)} .fs-done b{display:block;font-size:15px;color:var(--ink);margin-top:2px}
-  .fs-done .btn-sm{width:100%;padding:11px 0} .fs-done .btn-sm.arm{background:var(--coral);color:#fff}
+  .fs-done .btn-sm{width:100%;padding:12px 0;font-size:14px}
+  #fSheet.is-done .sheet-scroll > :not(h3):not(.sheet-sub):not(#fsDone){display:none}   /* 이미 처리된 입금: 취소 버튼만 */ .fs-done .btn-sm.arm{background:var(--coral);color:#fff}
   .bk-mcard{position:relative;display:block;width:100%;border:0;border-radius:14px;background:var(--field);padding:12px 40px 12px 16px;margin:0 0 14px;text-align:left;color:var(--ink);cursor:pointer;flex:none}
   .bk-mcard .t{font-size:13px;font-weight:700;color:var(--sub)}
   .bk-mcard .bk-sum{margin-top:4px} .bk-mcard .bk-sum b{font-size:17px}
@@ -987,7 +988,7 @@
     <div class="sheet-scroll">
       <h3 id="fsTitle">회비로 처리</h3>
       <p class="sheet-sub" id="fsSub"></p>
-      <div class="fs-done hidden" id="fsDone"><p>이미 회비로 처리했어요<b id="fsDoneTxt"></b></p><button type="button" class="btn-sm" id="fsUndo">처리 취소하고 다시 고르기</button></div>
+      <div class="fs-done hidden" id="fsDone"><p>이미 회비로 처리했어요<b id="fsDoneTxt"></b></p><button type="button" class="btn-sm dk" id="fsUndo">처리 취소하고 다시 고르기</button></div>
       <p class="lbl2">누구 회비인가요? <small>여러 명 고를 수 있어요</small></p>
       <div class="cands" id="fsCands"></div>
       <button type="button" class="chip wide" id="fsPickOpen">다른 회원에서 고르기 ›</button>
@@ -1861,7 +1862,7 @@ async function openFee(dep){
   if (!C.ym) await loadClub();
   FS.dep = dep; FS.cands = suggest(dep.sender); FS.pick = false;
   FS.sel = FS.cands.filter(([, how]) => how === "full" || how === "given1").map(([m]) => m.id);
-  $("fsDone").classList.toggle("hidden", !dep.fee_note); $("fsDoneTxt").textContent = dep.fee_note || "";
+  $("fsDone").classList.toggle("hidden", !dep.fee_note); $("fSheet").classList.toggle("is-done", !!dep.fee_note); $("fsGuest").classList.toggle("hidden", !!dep.fee_note); $("fsDoneTxt").textContent = dep.fee_note || "";
   $("fsSave").classList.toggle("hidden", !!dep.fee_note);
   FS.months = Math.floor((dep.amount || 0) / C.fee);
   $("fsSearch").value = "";
