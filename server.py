@@ -718,6 +718,11 @@ def hook_deposit(h, q, d):
         hook_log(f'키 틀림 | {raw[:200]}')
         raise ApiError('키가 맞지 않아요', 403)
     sender, amount, balance, acct = parse_deposit(raw)
+    # 모임통장(설정의 입금 계좌) 입금만 봄 — 끝번호가 다른 통장(개인 통장 등) 입금 알림은 무시. 출금은 그대로 기록
+    mine = re.sub(r'\D', '', settings().get('account_no') or '')[-4:]
+    if sender is not None and acct and mine and not mine.endswith(acct):
+        hook_log(f'무시(다른 통장 {acct}) | {raw[:200]}')
+        return h.json({'ok': True, 'result': f'모임통장({mine})이 아닌 통장({acct}) 입금이라 무시했어요'})
     if sender is None:
         bi = parse_bank_income(raw)
         if bi:
