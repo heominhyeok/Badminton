@@ -718,11 +718,11 @@ def hook_deposit(h, q, d):
         hook_log(f'키 틀림 | {raw[:200]}')
         raise ApiError('키가 맞지 않아요', 403)
     sender, amount, balance, acct = parse_deposit(raw)
-    # 모임통장(설정의 입금 계좌) 입금만 봄 — 끝번호가 다른 통장(개인 통장 등) 입금 알림은 무시. 출금은 그대로 기록
-    mine = re.sub(r'\D', '', settings().get('account_no') or '')[-4:]
-    if sender is not None and acct and mine and not mine.endswith(acct) and '모임통장' not in raw:   # '모임통장' 알림은 번호 상관없이 받음
-        hook_log(f'무시(다른 통장 {acct}) | {raw[:200]}')
-        return h.json({'ok': True, 'result': f'모임통장({mine})이 아닌 통장({acct}) 입금이라 무시했어요'})
+    # 입금은 '모임통장' 알림만 봄 (예: 제목 '모임통장 입금 25,000원' 본문 '홍길동 → 모임통장(9473)')
+    # 개인 통장 입금('입금 100,000원 홍길동 → 입출금통장(8322)')은 무시. 출금은 그대로 기록 (사용자 결정 2026-12-01)
+    if sender is not None and '모임통장' not in raw:
+        hook_log(f'무시(모임통장 아님 {acct}) | {raw[:200]}')
+        return h.json({'ok': True, 'result': '모임통장 입금이 아니라서 무시했어요'})
     if sender is None:
         bi = parse_bank_income(raw)
         if bi:
@@ -1669,8 +1669,26 @@ ROUTES = {
 }
 
 
+def replay_skipped():
+    """잠깐(2026-12-01) '다른 통장'으로 잘못 무시된 모임통장 입금 알림을 hook.log 에서 다시 처리 (한 번만)"""
+    path = os.path.join(DATA, 'hook.log')
+    with LOCK, db() as con:
+        if con.execute("SELECT 1 FROM setting WHERE key='moim_replayed'").fetchone(): return
+        con.execute("INSERT INTO setting(key,value) VALUES ('moim_replayed','1')")
+        if not os.path.exists(path): return
+        for line in open(path, encoding='utf-8'):
+            if '무시(다른 통장' not in line or '모임통장' not in line or ' | ' not in line: continue
+            at, raw = line[:19], line.split(' | ', 1)[1].strip()
+            sender, amount, _, _ = parse_deposit(raw)
+            if sender is None or con.execute('SELECT 1 FROM deposit WHERE raw=? AND received_at=?', (raw, at)).fetchone(): continue
+            cur = con.execute('INSERT INTO deposit(received_at, raw, sender, amount) VALUES (?,?,?,?)', (at, raw, sender, amount))
+            note = auto_fee(con, cur.lastrowid, sender, amount)
+            hook_log(f'다시 처리 | {at} {sender} {amount} → 회비={note or "-"}')
+
+
 if __name__ == '__main__':
     init_db()
+    replay_skipped()
     admin_conf()
     hook_key()
     srv = ThreadingHTTPServer((HOST, PORT), H)
