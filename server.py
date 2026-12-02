@@ -891,30 +891,42 @@ def push_log(msg):
         f.write(f'{now()} {msg}\n')
 
 
+def push_send(s, title, body, key=None):
+    """폰 하나에 알림 보내기 → (성공 여부, 실패 이유). 보냄/실패를 push.log 에 남김.
+    Urgency: high — 안드로이드가 화면 꺼진 절전(Doze) 상태에서도 바로 띄우게 (보통이면 모았다가 늦게 보여줌)"""
+    with db() as con:
+        origin = (con.execute("SELECT value FROM setting WHERE key='push_origin'").fetchone() or {'value': ''})['value']
+    claims_sub = origin if origin.startswith('https://') else 'mailto:admin@example.com'
+    info = {'endpoint': s['endpoint'], 'keys': {'p256dh': s['p256dh'], 'auth': s['auth']}}
+    try:
+        webpush(info, json.dumps({'title': title, 'body': body}), vapid_private_key=key or vapid(),
+                vapid_claims={'sub': claims_sub}, ttl=86400, headers={'Urgency': 'high'})
+        push_log(f"보냄 {s['admin_id']} | {title} {body}")
+        return True, ''
+    except WebPushException as e:
+        code = getattr(e.response, 'status_code', None)
+        push_log(f"실패 {s['admin_id']} {code} | {title} {body} | {' '.join(str(e).split())[:150]}")
+        if code in (404, 410):      # 폰에서 알림을 끊었거나 앱을 지운 경우
+            with db() as con: con.execute('DELETE FROM push_sub WHERE endpoint=?', (s['endpoint'],))
+            return False, 410
+        return False, f'보내기 실패 ({code})'
+    except Exception as e:
+        push_log(f"실패 {s['admin_id']} | {title} {body} | {' '.join(str(e).split())[:150]}")
+        return False, f'보내기 실패 ({str(e)[:60]})'
+
+
 def push_all(title, body):
     """등록된 관리자 폰 전부에 알림 (응답을 늦추지 않게 따로 실행). 없어진 등록은 지움"""
     if not PUSH_OK: return
     with db() as con:
         subs = [dict(r) for r in con.execute('SELECT * FROM push_sub')]
-        origin = (con.execute("SELECT value FROM setting WHERE key='push_origin'").fetchone() or {'value': ''})['value']
-    if not subs: return
-    payload = json.dumps({'title': title, 'body': body})
-    claims_sub = origin if origin.startswith('https://') else 'mailto:admin@example.com'
+    if not subs:
+        push_log(f'안 보냄(등록된 폰 없음) | {title} {body}')
+        return
 
     def run():
         key = vapid()
-        for s in subs:
-            info = {'endpoint': s['endpoint'], 'keys': {'p256dh': s['p256dh'], 'auth': s['auth']}}
-            try:
-                webpush(info, payload, vapid_private_key=key, vapid_claims={'sub': claims_sub}, ttl=86400)
-                push_log(f"보냄 {s['admin_id']} | {body}")
-            except WebPushException as e:
-                code = getattr(e.response, 'status_code', None)
-                push_log(f"실패 {s['admin_id']} {code} | {e}")
-                if code in (404, 410):      # 폰에서 알림을 끊었거나 앱을 지운 경우
-                    with db() as con: con.execute('DELETE FROM push_sub WHERE endpoint=?', (s['endpoint'],))
-            except Exception as e:
-                push_log(f"실패 {s['admin_id']} | {e}")
+        for s in subs: push_send(s, title, body, key)
     threading.Thread(target=run, daemon=True).start()
 
 
@@ -952,6 +964,30 @@ def push_unsubscribe(h, q, d):
     h.json({'ok': True})
 
 
+def push_test(h, q, d):
+    """설정 › 알림 '시험 알림 보내기': 이 폰에만 바로 보내고 결과를 알려줌"""
+    if not PUSH_OK: raise ApiError('서버에 알림 기능이 아직 설치되지 않았어요', 503)
+    with db() as con:
+        s = con.execute('SELECT * FROM push_sub WHERE endpoint=?', (str(d.get('endpoint') or ''),)).fetchone()
+    if not s: raise ApiError('서버에 이 폰이 등록돼 있지 않아요. 알림 받기를 다시 눌러주세요', 404)
+    ok, why = push_send(dict(s), '🔔 시험 알림', f'{now()[11:16]} 알림이 잘 와요')
+    if why == 410: raise ApiError('이 폰의 알림 등록이 끊겨 있었어요', 410)   # 화면이 새로 등록함
+    if not ok: raise ApiError(why, 502)
+    h.json({'ok': True})
+
+
+def push_log_view(h, q, d):
+    """설정 › 알림 최근 알림 기록 (최신 10줄)"""
+    path = os.path.join(DATA, 'push.log')
+    lines = []
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as f:
+            lines = [x.rstrip('\n') for x in f.readlines()[-10:]]
+    with db() as con:
+        n = con.execute('SELECT COUNT(*) FROM push_sub').fetchone()[0]
+    h.json({'lines': lines[::-1], 'subs': n})
+
+
 # ── 관리자 API ─────────────────────────────────────
 USER_INIT_PW = '0000'   # 추가·초기화한 관리자의 처음 비밀번호
 
@@ -961,7 +997,7 @@ def pw_ok(pw, row):
 
 
 # 보기 전용 관리자도 할 수 있는 것: 로그아웃·내 비밀번호·내 폰 알림
-VIEWER_OK = ('/api/admin/logout', '/api/admin/password', '/api/admin/push/subscribe', '/api/admin/push/unsubscribe')
+VIEWER_OK = ('/api/admin/logout', '/api/admin/password', '/api/admin/push/subscribe', '/api/admin/push/unsubscribe', '/api/admin/push/test')
 
 
 def me_info(sess):
@@ -1692,6 +1728,8 @@ ROUTES = {
     ('GET', '/api/admin/push/key'): push_key,
     ('POST', '/api/admin/push/subscribe'): push_subscribe,
     ('POST', '/api/admin/push/unsubscribe'): push_unsubscribe,
+    ('POST', '/api/admin/push/test'): push_test,
+    ('GET', '/api/admin/push/log'): push_log_view,
     ('POST', '/api/admin/users/reset'): users_reset,
     ('POST', '/api/admin/users/delete'): users_delete,
     ('POST', '/api/admin/users/perm'): users_perm,

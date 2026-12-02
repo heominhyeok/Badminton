@@ -418,6 +418,13 @@
   #uList{margin-top:4px}
   .push-state{background:var(--field);border-radius:12px;padding:13px 16px;font-size:14px;font-weight:600;margin-bottom:10px}
   #setPush .cta{width:100%;margin-bottom:6px}
+  #setPush #pushTestBtn{background:var(--field);color:var(--ink)}
+  .push-log{list-style:none;margin:0 0 10px;padding:0;background:var(--field);border-radius:12px;font-size:12.5px;line-height:1.45}
+  .push-log li{padding:8px 14px;border-top:1px solid var(--line);word-break:break-all}
+  .push-log li:first-child{border-top:0}
+  .push-log li b{font-weight:700;margin-right:2px}
+  .push-log .pl-sub{font-weight:700}
+  .push-log .pl-bad{color:#d33}
   .pager{display:flex;align-items:center;justify-content:center;gap:14px;padding:8px 0 calc(10px + env(safe-area-inset-bottom));flex:none}
   .pager button{width:34px;height:34px;border:0;border-radius:10px;background:var(--field);font-size:16px}
   .pager button:disabled{opacity:.35;cursor:default}
@@ -853,6 +860,9 @@
         <p class="push-state" id="pushState">확인 중…</p>
         <button class="cta hidden" type="button" id="pushOnBtn">알림 받기</button>
         <button class="cta dark hidden" type="button" id="pushOffBtn">알림 끄기</button>
+        <button class="cta hidden" type="button" id="pushTestBtn">시험 알림 보내기</button>
+        <p class="lbl">최근 알림 기록</p>
+        <ul class="push-log" id="pushLog"><li>불러오는 중…</li></ul>
         <p class="hint">게스트 입금이 완료되면 이름 · 나이대 · 성별 · 급수로 알려드려요. 로그아웃해도 계속 와요</p>
         <p class="hint">아이폰은 사파리에서 '홈 화면에 추가'한 앱으로 열어야 받을 수 있어요</p>
       </div>
@@ -2442,10 +2452,48 @@ async function pushRefresh(){
   }
   const reg = await navigator.serviceWorker.ready;
   const sub = await reg.pushManager.getSubscription();
+  // 폰에는 켜져 있는데 서버 등록이 지워진 경우(보내기 실패로 삭제 등)를 고치려고 열 때마다 다시 등록
+  if (sub && Notification.permission === "granted") { try { await api("/api/admin/push/subscribe", { sub: sub.toJSON() }); } catch {} }
   st.textContent = sub ? "🔔 알림 받는 중이에요"
     : Notification.permission === "denied" ? "알림이 차단돼 있어요. 휴대폰 설정에서 이 앱의 알림을 허용해주세요"
     : "알림이 꺼져 있어요";
   on.classList.toggle("hidden", !!sub); off.classList.toggle("hidden", !sub);
+  $("pushTestBtn").classList.toggle("hidden", !sub);
+  pushLogLoad();
+}
+async function pushLogLoad(){
+  const ul = $("pushLog");
+  try {
+    const r = await api("/api/admin/push/log");
+    ul.innerHTML = `<li class="pl-sub">알림 받는 폰 ${r.subs}대</li>` + (r.lines.length ? r.lines.map(l => {
+      const m = l.match(/^\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2})(?::\d{2})? (\S+)(.*)$/);
+      if (!m) return `<li>${esc(l)}</li>`;
+      const kind = m[4], bad = kind.startsWith("실패") || kind.startsWith("안");
+      return `<li class="${bad ? "pl-bad" : ""}"><b>${+m[1]}/${+m[2]} ${m[3]}</b> ${esc(kind)} ${esc(m[5].replace(/^\s*/, ""))}</li>`;
+    }).join("") : `<li>아직 보낸 알림이 없어요</li>`);
+  } catch { ul.innerHTML = `<li>기록을 불러오지 못했어요</li>`; }
+}
+async function pushTest(){
+  const btn = $("pushTestBtn"); btn.disabled = true;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) { toast("이 폰은 알림이 꺼져 있어요"); return; }
+    await api("/api/admin/push/test", { endpoint: sub.endpoint });
+    toast("시험 알림을 보냈어요. 몇 초 안에 와야 해요");
+  } catch (e) {
+    if (e.status === 410) {   // 이 폰 등록이 만료됨 → 지우고 새로 등록
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const old = await reg.pushManager.getSubscription(); if (old) await old.unsubscribe();
+        const { key } = await api("/api/admin/push/key");
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(key) });
+        await api("/api/admin/push/subscribe", { sub: sub.toJSON() });
+        toast("알림 등록이 끊겨 있어서 새로 등록했어요. 시험 알림을 한 번 더 눌러주세요");
+      } catch { toast("알림 등록이 끊겨 있었어요. 알림 끄기 → 알림 받기를 눌러주세요"); }
+    } else e.status ? adminFail(e) : toast("시험 알림을 못 보냈어요");
+  }
+  finally { btn.disabled = false; pushRefresh(); }
 }
 async function pushOn(){
   const btn = $("pushOnBtn"); btn.disabled = true;
@@ -2473,6 +2521,7 @@ async function pushOff(){
 }
 $("pushOnBtn").addEventListener("click", pushOn);
 $("pushOffBtn").addEventListener("click", pushOff);
+$("pushTestBtn").addEventListener("click", pushTest);
 document.querySelectorAll("[data-set]").forEach(b => b.addEventListener("click", () => pickSet(b.dataset.set)));
 
 /* 관리자 관리 (슈퍼 관리자만) */
