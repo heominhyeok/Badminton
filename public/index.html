@@ -153,6 +153,29 @@
   .gm-sum{display:flex;justify-content:space-between;align-items:baseline;padding:12px 2px 0;border-top:1px solid var(--line);margin-top:4px}
   .gm-sum span{font-size:14px;color:var(--sub)}
   .gm-sum b{font-size:22px;font-weight:700}
+  /* 회원전용 화면은 게스트 여러 명을 한 화면에 보이게 작게 (입력 글자는 16px 유지 — 아이폰 확대 방지) */
+  #stepMember .name-hint{font-size:11.5px;margin:0 0 2px 2px}
+  #stepMember .sec-label{font-size:12px;margin:10px 0 5px}
+  #stepMember .field input,#stepMember .field select{padding:9px 12px;border-radius:10px}
+  #stepMember .stepper{padding:4px}
+  #stepMember .stepper button{width:36px;height:36px;font-size:19px}
+  #stepMember .stepper b{font-size:17px}
+  #stepMember .gm-card{padding:9px 10px;margin-top:8px;gap:6px;border-radius:12px}
+  #stepMember .gm-card .gm-no{font-size:11px}
+  #stepMember .gm-card .grid2{gap:6px}
+  #stepMember .gm-card .chips{gap:4px}
+  #stepMember .gm-card .chips label{padding:7px 0;font-size:12px;border-radius:9px;display:flex;align-items:center;justify-content:center}
+  #stepMember .gm-sum{padding-top:8px}
+  #stepMember .gm-sum b{font-size:19px}
+  #stepMember .cta{padding:14px}
+  #stepMember .cta-wrap{padding-top:8px}
+  .mem-find{position:relative}
+  .mem-list{list-style:none;position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:5;background:var(--bg);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.12);overflow:hidden}
+  .mem-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:11px 14px;font-size:15px;font-weight:600;border-top:1px solid var(--line)}
+  .mem-list li:first-child button{border-top:0}
+  .mem-list button:active,.mem-list button:focus-visible{background:var(--field);outline:0}
+  .mem-list .none{padding:11px 14px;font-size:13px;color:var(--sub)}
+  .mem-ok{font-size:11.5px;color:var(--green);font-weight:600;margin:4px 0 0 2px}
   .grp-tag{font-style:normal;font-size:11px;font-weight:700;background:var(--yellow);color:var(--on-yellow);padding:1px 6px;border-radius:5px;margin-left:4px}
   .kv{list-style:none;border-top:1px solid var(--line);margin-top:6px}
   .kv li{display:flex;justify-content:space-between;padding:11px 2px;border-bottom:1px solid var(--line);font-size:14px}
@@ -590,7 +613,9 @@
     <div id="gmBody">
       <p class="name-hint">회원 명단에 있는 회원만 신청할 수 있어요. <b>회원 본인은 빼고 게스트만</b> 적어주세요</p>
       <p class="sec-label">신청하는 회원</p>
-      <div class="field"><input id="gmMember" maxlength="10" placeholder="회원 이름 (입금할 때 이 이름으로)" autocomplete="name" aria-label="신청하는 회원 이름"></div>
+      <div class="field mem-find"><input id="gmMember" maxlength="10" placeholder="회원 이름을 입력하고 골라주세요" autocomplete="off" aria-label="신청하는 회원 이름" aria-controls="gmMemList" aria-autocomplete="list">
+        <ul class="mem-list hidden" id="gmMemList" role="listbox"></ul></div>
+      <p class="mem-ok hidden" id="gmMemOk"></p>
       <p class="sec-label">데려오는 게스트 인원 <span id="gmLeft"></span></p>
       <div class="stepper"><button type="button" id="gmMinus" aria-label="한 명 빼기">−</button><b id="gmCount">1명</b><button type="button" id="gmPlus" aria-label="한 명 더하기">＋</button></div>
       <div id="gmList"></div>
@@ -1365,6 +1390,39 @@ async function applyGroup(){
   finally { $("gmApply").disabled = false; }
 }
 $("gmApply").addEventListener("click", applyGroup);
+// 회원 이름 실시간 찾기: 입력할 때마다 명단에서 찾아 아래에 보여주고, 누르면 그 이름으로
+let gmFindT, gmFindSeq = 0, gmPicked = "";
+function gmMemShow(names, word){
+  const ul = $("gmMemList");
+  ul.innerHTML = names.length ? names.map(n => `<li><button type="button" role="option" data-mem="${esc(n)}">${esc(n)}</button></li>`).join("")
+    : `<li class="none">'${esc(word)}' 회원이 명단에 없어요</li>`;
+  ul.classList.remove("hidden");
+}
+function gmMemOk(){
+  const ok = gmPicked && gmPicked === $("gmMember").value.trim();
+  $("gmMemOk").textContent = ok ? `✓ ${gmPicked} 회원 · 입금할 때 이 이름으로 보내주세요` : "";
+  $("gmMemOk").classList.toggle("hidden", !ok);
+}
+$("gmMember").addEventListener("input", () => {
+  clearTimeout(gmFindT); gmMemOk();
+  const word = $("gmMember").value.trim();
+  if (!word) return $("gmMemList").classList.add("hidden");
+  gmFindT = setTimeout(async () => {
+    const seq = ++gmFindSeq;
+    try {
+      const r = await api(`/api/public/members?q=${encodeURIComponent(word)}`);
+      if (seq !== gmFindSeq || $("gmMember").value.trim() !== word) return;   // 더 늦게 친 글자의 결과만
+      if (r.names.length === 1 && r.names[0].replace(/\s+/g, "") === word.replace(/\s+/g, "")) { gmPicked = r.names[0]; gmMemOk(); return $("gmMemList").classList.add("hidden"); }
+      gmMemShow(r.names, word);
+    } catch {}
+  }, 180);
+});
+$("gmMemList").addEventListener("click", e => {
+  const b = e.target.closest("[data-mem]"); if (!b) return;
+  $("gmMember").value = gmPicked = b.dataset.mem;
+  $("gmMemList").classList.add("hidden"); gmMemOk();
+});
+document.addEventListener("click", e => { if (!e.target.closest(".mem-find")) $("gmMemList").classList.add("hidden"); });
 async function apply(){
   const body = { name: $("name").value.trim(), age: $("age").value, gender: picked("gender"), level: picked("level"), gtype: picked("gtype") };
   if (!body.name) return toast("이름을 입력해주세요"), $("name").focus();

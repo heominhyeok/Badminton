@@ -518,6 +518,17 @@ def cancel(h, q, d):
     h.json({'ok': True})
 
 
+def public_members(h, q, d):
+    """회원전용 신청의 회원 이름 찾기: 입력한 글자가 들어간 회원(탈퇴 제외) 이름 최대 6명.
+    명단 전체가 보이지 않게 한 글자 이상 입력해야 하고 이름만 돌려줌"""
+    word = re.sub(r'\s+', '', clean(q.get('q'), 10))
+    if not word: return h.json({'names': []})
+    with db() as con:
+        rows = con.execute("""SELECT DISTINCT name FROM member WHERE status<>'탈퇴' AND INSTR(REPLACE(name,' ',''), ?) > 0
+                              ORDER BY INSTR(REPLACE(name,' ',''), ?), name LIMIT 6""", (word, word)).fetchall()
+    h.json({'names': [r['name'] for r in rows]})
+
+
 def apply_group(h, q, d):
     """회원전용 게스트 신청: 회원 명단에 있는 회원이 게스트 여러 명을 한 번에 (회원 본인은 안 넣음).
     남은 자리만큼까지. 입금자명 = 회원 이름 하나, 금액 = 인원 × 게스트비 (사용자 결정 2026-12-03)"""
@@ -1786,6 +1797,7 @@ ROUTES = {
     ('GET', '/api/public/guests'): public_guests,
     ('POST', '/api/apply'): apply,
     ('POST', '/api/apply/group'): apply_group,
+    ('GET', '/api/public/members'): public_members,
     ('GET', '/api/status'): my_status,
     ('POST', '/api/cancel'): cancel,
     ('POST', '/api/admin/login'): admin_login,
