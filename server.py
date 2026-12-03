@@ -122,7 +122,12 @@ def init_db():
             con.execute('ALTER TABLE ledger ADD COLUMN dep_id INTEGER')   # 이자·캐시백 입금 알림에서 온 수입이면 그 입금
         if 'gtype' not in [r[1] for r in con.execute('PRAGMA table_info(guest)')]:
             con.execute("ALTER TABLE guest ADD COLUMN gtype TEXT NOT NULL DEFAULT ''")   # 게스트 유형: 회원 | 소모임 | 당근 | 기타 (게스트 화면에선 '회원'을 '상도초회원게스트'로 보여줌)
-        con.execute("UPDATE guest SET gtype='회원' WHERE gtype='상도초회원게스트'")   # 잠깐 '상도초회원게스트'로 저장된 것 되돌림
+        con.execute("UPDATE guest SET gtype='회원' WHERE gtype='상도초회원게스트'")
+        gcols = [r[1] for r in con.execute('PRAGMA table_info(guest)')]
+        if 'grp' not in gcols:
+            con.execute("ALTER TABLE guest ADD COLUMN grp TEXT NOT NULL DEFAULT ''")         # 회원전용 묶음 신청 번호 ('' = 혼자 신청)
+        if 'by_member' not in gcols:
+            con.execute("ALTER TABLE guest ADD COLUMN by_member TEXT NOT NULL DEFAULT ''")   # 묶음을 신청한 회원 이름   # 잠깐 '상도초회원게스트'로 저장된 것 되돌림
         if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fee'").fetchone():
             sync_since(con)
         if not con.execute("SELECT 1 FROM setting WHERE key='interest_moved'").fetchone():
@@ -139,6 +144,8 @@ def init_db():
             con.execute('INSERT OR IGNORE INTO setting(key, value) VALUES (?, ?)', (k, v))
         if 'fee_note' not in [r[1] for r in con.execute('PRAGMA table_info(deposit)')]:
             con.execute('ALTER TABLE deposit ADD COLUMN fee_note TEXT')     # 회비로 처리된 내용 ('홍길동 11월')
+        if 'grp' not in [r[1] for r in con.execute('PRAGMA table_info(deposit)')]:
+            con.execute("ALTER TABLE deposit ADD COLUMN grp TEXT")     # 묶음 신청 전체를 한 번에 맞춘 입금이면 그 묶음 번호
         if 'linked' not in [r[1] for r in con.execute('PRAGMA table_info(deposit)')]:
             con.execute('ALTER TABLE deposit ADD COLUMN linked INTEGER NOT NULL DEFAULT 0')   # 1 = 관리자가 게스트 명단과 직접 연결
         if 'viewer' not in [r[1] for r in con.execute('PRAGMA table_info(admin_user)')]:
@@ -489,17 +496,75 @@ def apply(h, q, d):
     h.json({'id': cur.lastrowid, 'token': token, 'pay_name': pay_name, 'meet_date': s['meet_date']})
 
 
+def my_rows(con, gid, token):
+    """신청자 본인 기록: 혼자 신청은 id+토큰, 회원전용 묶음은 같은 토큰을 가진 게스트 전부"""
+    rows = con.execute('SELECT id, status, meet_date, grp, name FROM guest WHERE token=? ORDER BY id', (str(token or ''),)).fetchall()
+    return [r for r in rows if r['grp'] or str(r['id']) == str(gid)]
+
+
 def my_status(h, q, d):
     with db() as con:
-        r = con.execute('SELECT status, meet_date FROM guest WHERE id=? AND token=?', (q.get('id'), q.get('token'))).fetchone()
-    if not r: raise ApiError('신청 내역을 찾을 수 없어요', 404)
-    h.json({'status': r['status'], 'meet_date': r['meet_date'], 'counts': counts(r['meet_date'])})
+        rows = my_rows(con, q.get('id'), q.get('token'))
+    if not rows: raise ApiError('신청 내역을 찾을 수 없어요', 404)
+    done = all(r['status'] == '신청완료' for r in rows)     # 묶음은 전원 입금완료여야 완료
+    h.json({'status': '신청완료' if done else '입금대기', 'meet_date': rows[0]['meet_date'], 'counts': counts(rows[0]['meet_date']),
+            'guests': [{'name': r['name'], 'status': r['status']} for r in rows]})
 
 
 def cancel(h, q, d):
     with db() as con:
-        con.execute("DELETE FROM guest WHERE id=? AND token=? AND status='입금대기'", (d.get('id'), d.get('token')))
+        for r in my_rows(con, d.get('id'), d.get('token')):
+            con.execute("DELETE FROM guest WHERE id=? AND status='입금대기'", (r['id'],))
     h.json({'ok': True})
+
+
+def apply_group(h, q, d):
+    """회원전용 게스트 신청: 회원 명단에 있는 회원이 게스트 여러 명을 한 번에 (회원 본인은 안 넣음).
+    남은 자리만큼까지. 입금자명 = 회원 이름 하나, 금액 = 인원 × 게스트비 (사용자 결정 2026-12-03)"""
+    member = clean(d.get('member'), 10)
+    if not member: raise ApiError('신청하는 회원 이름을 입력해주세요')
+    raw = d.get('guests') if isinstance(d.get('guests'), list) else []
+    if not raw: raise ApiError('게스트를 한 명 이상 적어주세요')
+    if len(raw) > 50: raise ApiError('인원이 너무 많아요')
+    guests, seen = [], set()
+    for i, g in enumerate(raw, 1):
+        g = g if isinstance(g, dict) else {}
+        name = clean(g.get('name'), 10)
+        age, gender, level, gtype = clean(g.get('age')), clean(g.get('gender')), clean(g.get('level')), clean(g.get('gtype'))
+        if not name: raise ApiError(f'게스트 {i} 이름을 입력해주세요')
+        if age not in ('10대', '20대', '30대', '40대', '50대', '60대'): raise ApiError(f'{name}님 나이대를 골라주세요')
+        if gender not in ('남', '여'): raise ApiError(f'{name}님 성별을 골라주세요')
+        if level not in ('A', 'B', 'C', 'D', '초심'): raise ApiError(f'{name}님 급수를 골라주세요')
+        if gtype not in ('회원', '소모임', '당근', '기타'): raise ApiError(f'{name}님 게스트 유형을 골라주세요')
+        key = name.replace(' ', '')
+        if key == member.replace(' ', ''): raise ApiError('회원 본인은 빼고 게스트만 적어주세요')
+        if key in seen: raise ApiError(f'{name}님이 두 번 적혀 있어요')
+        seen.add(key)
+        guests.append((name, age, gender, level, gtype))
+    s = settings()
+    if s['closed']: raise ApiError('오늘은 운동이 없어요. 운동하는 날에 신청해주세요')
+    if not s['account_no']: raise ApiError('아직 입금 계좌가 설정되지 않았어요. 총무에게 알려주세요')
+    with LOCK, db() as con:
+        if not con.execute("SELECT 1 FROM member WHERE REPLACE(name,' ','')=? AND status<>'탈퇴'", (member.replace(' ', ''),)).fetchone():
+            raise ApiError('회원 명단에 없는 이름이에요. 회원 이름을 확인해주세요', 404)
+        for name, *_ in guests:
+            if con.execute("SELECT 1 FROM guest WHERE meet_date=? AND REPLACE(name,' ','')=?", (s['meet_date'], name.replace(' ', ''))).fetchone():
+                raise ApiError(f'{name}님은 오늘 이미 신청돼 있어요', 409)
+        used = con.execute('SELECT COUNT(*) FROM guest WHERE meet_date=?', (s['meet_date'],)).fetchone()[0]
+        left = int(s['max_guests'] or 0) - used
+        if left <= 0: raise ApiError('오늘 게스트 자리가 다 찼어요')
+        if len(guests) > left: raise ApiError(f'남은 자리가 {left}명이에요. 인원을 줄여주세요')
+        token, grp = secrets.token_urlsafe(12), secrets.token_hex(5)
+        pay_name, n = member, 1      # 같은 날 같은 입금자명이 있으면 홍길동2 처럼 번호
+        while con.execute('SELECT 1 FROM guest WHERE meet_date=? AND pay_name=?', (s['meet_date'], pay_name)).fetchone():
+            n += 1; pay_name = f'{member}{n}'
+        ids = []
+        for name, age, gender, level, gtype in guests:
+            ids.append(con.execute('''INSERT INTO guest(meet_date,name,phone4,age,gender,level,gtype,pay_name,fee,token,created_at,grp,by_member)
+                                      VALUES (?,?,'',?,?,?,?,?,?,?,?,?,?)''',
+                                   (s['meet_date'], name, age, gender, level, gtype, pay_name, int(s['fee']), token, now(), grp, member)).lastrowid)
+    h.json({'id': ids[0], 'ids': ids, 'token': token, 'pay_name': pay_name, 'meet_date': s['meet_date'],
+            'total': int(s['fee']) * len(ids), 'member': member})
 
 
 # ── 입금 알림 자동 확인 ─────────────────────────────
@@ -710,15 +775,21 @@ def match_deposit(con, sender, amount):
     금액을 모르면(None) 이름만으로 찾음. 최근 3일 신청만 보고,
     입금자명(동명이인 구분 숫자 포함)이 맞는 쪽을 먼저, 그다음 먼저 신청한 순"""
     if amount is None:          # 금액을 확인할 수 없으면 자동 확인하지 않음 (관리자가 직접 확인)
-        return None
+        return [], None
     since = (datetime.now(KST) - timedelta(days=3)).strftime('%Y-%m-%d')
-    rows = con.execute("""SELECT id, name, pay_name FROM guest
-                          WHERE status='입금대기' AND fee=? AND meet_date>=? ORDER BY id""", (amount, since)).fetchall()
     s = sender.replace(' ', '')
-    exact = [r for r in rows if r['pay_name'].replace(' ', '') in s and r['pay_name'] != r['name']]
-    by_name = [r for r in rows if r['name'].replace(' ', '') in s]
+    # 회원전용 묶음: 전원 입금대기 + 합계 = 금액 + 입금자명(회원 이름)이 보낸 사람에 들어 있으면 묶음 전체.
+    # 1명분만 오면 나누지 않음 → 관리자가 입금 알림에서 고름 (사용자 결정 2026-12-03)
+    for gr in con.execute("""SELECT grp, pay_name FROM guest WHERE grp<>'' AND meet_date>=? GROUP BY grp
+                              HAVING COUNT(*)=SUM(status='입금대기') AND SUM(fee)=? ORDER BY MIN(id)""", (since, amount)).fetchall():
+        if gr['pay_name'].replace(' ', '') in s:
+            return [r[0] for r in con.execute('SELECT id FROM guest WHERE grp=? ORDER BY id', (gr['grp'],))], gr['grp']
+    rows = con.execute("""SELECT id, name, pay_name, grp FROM guest
+                          WHERE status='입금대기' AND fee=? AND meet_date>=? ORDER BY id""", (amount, since)).fetchall()
+    exact = [r for r in rows if not r['grp'] and r['pay_name'].replace(' ', '') in s and r['pay_name'] != r['name']]
+    by_name = [r for r in rows if r['name'].replace(' ', '') in s]     # 묶음 게스트가 자기 이름으로 1명분 보낸 것도 그 사람만
     pick = (exact or by_name or [None])[0]
-    return pick['id'] if pick else None
+    return ([pick['id']], None) if pick else ([], None)
 
 
 def hook_log(msg):
@@ -770,18 +841,20 @@ def hook_deposit(h, q, d):
     with LOCK, db() as con:
         # 금액은 알림 제목('입금 3,000원')에서만 읽음. 제목이 없으면 기록만 하고 자동 확인하지 않음
         hook_log(f'수신 | 보낸사람={sender} 금액={amount} 잔액={balance} | {raw[:200]}')
-        gid = match_deposit(con, sender, amount)
-        if gid:
-            con.execute("UPDATE guest SET status='신청완료', paid_at=? WHERE id=?", (now(), gid))
-        cur = con.execute('INSERT INTO deposit(received_at, raw, sender, amount, guest_id) VALUES (?,?,?,?,?)',
-                          (now(), raw[:500], sender, amount, gid))
+        gids, grp = match_deposit(con, sender, amount)
+        for x in gids:
+            con.execute("UPDATE guest SET status='신청완료', paid_at=? WHERE id=?", (now(), x))
+        gid = gids[0] if gids else None
+        cur = con.execute('INSERT INTO deposit(received_at, raw, sender, amount, guest_id, grp) VALUES (?,?,?,?,?,?)',
+                          (now(), raw[:500], sender, amount, gid, grp))
         # 게스트비로 안 맞고 회비 이상이면: 이름·금액으로 누구의 몇 월 회비인지 판단 (못 하면 '미정'으로 남김)
         note = None if gid else auto_fee(con, cur.lastrowid, sender, amount)
-    if gid: notify_paid(gid)
+    if grp: notify_group(grp)
+    elif gid: notify_paid(gid)
     if note: push_all('💰 회비 입금', note)
     hook_log(f"결과 | 게스트={gid} 회비={note or '-'}")
-    h.json({'ok': True, 'sender': sender, 'amount': amount, 'matched_guest_id': gid, 'fee': note,
-            'result': '자동으로 입금 확인했어요' if gid else f'회비로 처리했어요: {note}' if note else '맞는 신청이 없어서 기록만 했어요'})
+    h.json({'ok': True, 'sender': sender, 'amount': amount, 'matched_guest_id': gid, 'matched_guest_ids': gids, 'fee': note,
+            'result': f'자동으로 입금 확인했어요 (게스트 {len(gids)}명)' if grp else '자동으로 입금 확인했어요' if gid else f'회비로 처리했어요: {note}' if note else '맞는 신청이 없어서 기록만 했어요'})
 
 
 def admin_deposits(h, q, d):
@@ -795,7 +868,8 @@ def admin_deposits(h, q, d):
         matched = con.execute('SELECT COUNT(*) FROM deposit WHERE substr(received_at,1,10)=? AND (guest_id IS NOT NULL OR fee_note IS NOT NULL)', (date,)).fetchone()[0]
         pages = max(1, -(-total // size)); page = min(page, pages)
         rows = [dict(r) for r in con.execute(
-            '''SELECT d.id, d.received_at, d.sender, d.amount, d.guest_id, d.fee_note, d.linked, g.name guest_name, g.gtype guest_gtype, g.status guest_status, g.token LIKE 'manual-%' guest_manual
+            '''SELECT d.id, d.received_at, d.sender, d.amount, d.guest_id, d.fee_note, d.linked, g.name guest_name, g.gtype guest_gtype, g.status guest_status, g.token LIKE 'manual-%' guest_manual,
+                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names
                FROM deposit d LEFT JOIN guest g ON g.id=d.guest_id WHERE substr(d.received_at,1,10)=?
                ORDER BY d.id DESC LIMIT ? OFFSET ?''',
             (date, size, (page - 1) * size))]
@@ -809,7 +883,7 @@ def admin_link_guests(h, q, d):
     with db() as con:
         rows = [dict(r) for r in con.execute(
             '''SELECT g.id, g.name, g.age, g.gender, g.level, g.gtype, g.pay_name, g.status, g.fee,
-                      EXISTS(SELECT 1 FROM deposit d WHERE d.guest_id=g.id) linked
+                      (EXISTS(SELECT 1 FROM deposit d WHERE d.guest_id=g.id) OR (g.grp<>'' AND EXISTS(SELECT 1 FROM deposit d WHERE d.grp=g.grp))) linked, g.by_member
                FROM guest g WHERE g.meet_date=? ORDER BY g.id''', (date,))]
     h.json({'date': date, 'guests': rows})
 
@@ -824,7 +898,7 @@ def admin_deposit_link(h, q, d):
         if not dep: raise ApiError('입금 알림을 찾을 수 없어요', 404)
         if not g: raise ApiError('게스트를 찾을 수 없어요', 404)
         if dep['guest_id'] or dep['fee_note']: raise ApiError('이미 처리된 입금이에요', 409)
-        if con.execute('SELECT 1 FROM deposit WHERE guest_id=?', (gid,)).fetchone():
+        if con.execute("SELECT 1 FROM deposit WHERE guest_id=? OR (grp IS NOT NULL AND grp=(SELECT grp FROM guest WHERE id=? AND grp<>''))", (gid, gid)).fetchone():
             raise ApiError(f"{g['name']}님은 이미 다른 입금과 연결돼 있어요", 409)
         was_waiting = g['status'] == '입금대기'
         if was_waiting:
@@ -842,7 +916,8 @@ def admin_deposit_search(h, q, d):
     with db() as con:
         rows = [dict(r) for r in con.execute(
             '''SELECT d.id, d.received_at, d.sender, d.amount, d.guest_id, d.fee_note, d.linked, g.name guest_name, g.gtype guest_gtype, g.status guest_status,
-                      g.token LIKE 'manual-%' guest_manual
+                      g.token LIKE 'manual-%' guest_manual,
+                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names
                FROM deposit d LEFT JOIN guest g ON g.id=d.guest_id
                WHERE REPLACE(d.sender,' ','') LIKE ? OR REPLACE(COALESCE(d.fee_note,''),' ','') LIKE ? OR REPLACE(COALESCE(g.name,''),' ','') LIKE ?
                ORDER BY d.id DESC LIMIT 201''', (like, like, like))]
@@ -928,6 +1003,15 @@ def push_all(title, body):
         key = vapid()
         for s in subs: push_send(s, title, body, key)
     threading.Thread(target=run, daemon=True).start()
+
+
+def notify_group(grp):
+    """회원전용 묶음이 한 번에 입금완료 → 알림 한 번: 🏸 게스트 2명 신청 완료 (홍길동 회원) / 이름 · 나이대 · 성별 · 급수"""
+    with db() as con:
+        rows = con.execute('SELECT name, age, gender, level, by_member FROM guest WHERE grp=? ORDER BY id', (grp,)).fetchall()
+    if rows:
+        push_all(f"🏸 게스트 {len(rows)}명 신청 완료 ({rows[0]['by_member']} 회원)",
+                 ' / '.join(f"{g['name']} · {g['age']} · {g['gender']} · {g['level']}" for g in rows))
 
 
 def notify_paid(gid):
@@ -1111,7 +1195,8 @@ def admin_guests(h, q, d):
         pages = max(1, -(-total // size)); page = min(page, pages)
         # 입금대기를 먼저, 그다음 신청 순서
         rows = [dict(r) for r in con.execute(
-            f'''SELECT id,name,phone4,age,gender,level,gtype,pay_name,fee,status,created_at,paid_at,token LIKE 'manual-%' manual FROM guest WHERE {where}
+            f'''SELECT id,name,phone4,age,gender,level,gtype,pay_name,fee,status,created_at,paid_at,token LIKE 'manual-%' manual,by_member,
+                (SELECT COUNT(*) FROM guest x WHERE x.grp=guest.grp AND guest.grp<>'') grp_n FROM guest WHERE {where}
                 ORDER BY CASE status WHEN '입금대기' THEN 0 ELSE 1 END, id LIMIT ? OFFSET ?''', args + [size, (page - 1) * size])]
         paid_sum = con.execute("SELECT COALESCE(SUM(fee),0) FROM guest WHERE meet_date=? AND status='신청완료'", (date,)).fetchone()[0]
     h.json({'date': date, 'guests': rows, 'counts': counts(date), 'paid_sum': paid_sum, 'page': page, 'pages': pages, 'total': total})
@@ -1700,6 +1785,7 @@ ROUTES = {
     ('GET', '/api/public'): public_info,
     ('GET', '/api/public/guests'): public_guests,
     ('POST', '/api/apply'): apply,
+    ('POST', '/api/apply/group'): apply_group,
     ('GET', '/api/status'): my_status,
     ('POST', '/api/cancel'): cancel,
     ('POST', '/api/admin/login'): admin_login,

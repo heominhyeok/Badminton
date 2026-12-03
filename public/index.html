@@ -137,6 +137,23 @@
   .split{display:flex;gap:6px;flex-wrap:wrap}
   .split span{font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;background:rgba(255,255,255,.25)}
   .acard.yellow .split span{background:rgba(0,0,0,.08)}
+  /* 회원전용 게스트 신청 (회원이 게스트 여러 명을 한 번에) */
+  #stepApply > .nav{grid-template-columns:96px 1fr 96px}
+  .nav .mem{justify-self:start;border:0;border-radius:10px;background:var(--field);color:var(--ink);font-size:11.5px;font-weight:600;line-height:1.25;padding:5px 9px;text-align:center}
+  #gmBody{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;margin:0 -4px;padding:0 4px 8px}
+  .stepper{display:flex;align-items:center;justify-content:space-between;background:var(--field);border-radius:12px;padding:6px}
+  .stepper button{width:44px;height:44px;border:0;border-radius:10px;background:var(--bg);font-size:22px;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  .stepper button:disabled{opacity:.35}
+  .stepper b{font-size:20px;font-weight:700}
+  .gm-card{border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px;display:grid;gap:8px}
+  .gm-card .gm-no{font-size:12px;font-weight:700;color:var(--sub)}
+  .gm-card .grid2{gap:8px}
+  .gm-card .chips label{padding:9px 0;font-size:13px}
+  .gm-card .chips label.wide{flex:2.3}
+  .gm-sum{display:flex;justify-content:space-between;align-items:baseline;padding:12px 2px 0;border-top:1px solid var(--line);margin-top:4px}
+  .gm-sum span{font-size:14px;color:var(--sub)}
+  .gm-sum b{font-size:22px;font-weight:700}
+  .grp-tag{font-style:normal;font-size:11px;font-weight:700;background:var(--yellow);color:var(--on-yellow);padding:1px 6px;border-radius:5px;margin-left:4px}
   .kv{list-style:none;border-top:1px solid var(--line);margin-top:6px}
   .kv li{display:flex;justify-content:space-between;padding:11px 2px;border-bottom:1px solid var(--line);font-size:14px}
   .kv li span{color:var(--sub)}
@@ -483,7 +500,7 @@
 
   <!-- ① 신청 -->
   <section id="stepApply">
-    <nav class="nav"><span></span><h1>게스트 신청</h1><button class="txt" type="button" id="toAdmin">관리자</button></nav>
+    <nav class="nav"><button class="mem" type="button" id="toMember">회원전용<br>(게스트신청)</button><h1>게스트 신청</h1><button class="txt" type="button" id="toAdmin">관리자</button></nav>
 
     <div class="acard yellow">
       <span class="t"><span id="meetTitle"></span><span class="tag" id="seatText"></span></span>
@@ -556,7 +573,8 @@
         <p>곧 체육관에서 만나요!</p>
       </div>
       <p class="sec-label">게스트 정보</p>
-      <ul class="kv">
+      <ul class="kv hidden" id="meGroup"></ul>
+      <ul class="kv" id="meOne">
         <li><span>이름</span><b id="meName"></b></li>
         <li><span>나이 · 성별</span><b id="meAgeGender"></b></li>
         <li><span>급수</span><b id="meLevel"></b></li>
@@ -564,6 +582,21 @@
         <li><span>게스트비</span><b class="num fee"></b></li>
       </ul>
     </div>
+  </section>
+
+  <!-- ①-2 회원전용 게스트 신청 -->
+  <section id="stepMember" class="hidden">
+    <nav class="nav"><button class="icon" type="button" id="gmBack" aria-label="뒤로">‹</button><h1>회원전용 게스트 신청</h1><span></span></nav>
+    <div id="gmBody">
+      <p class="name-hint">회원 명단에 있는 회원만 신청할 수 있어요. <b>회원 본인은 빼고 게스트만</b> 적어주세요</p>
+      <p class="sec-label">신청하는 회원</p>
+      <div class="field"><input id="gmMember" maxlength="10" placeholder="회원 이름 (입금할 때 이 이름으로)" autocomplete="name" aria-label="신청하는 회원 이름"></div>
+      <p class="sec-label">데려오는 게스트 인원 <span id="gmLeft"></span></p>
+      <div class="stepper"><button type="button" id="gmMinus" aria-label="한 명 빼기">−</button><b id="gmCount">1명</b><button type="button" id="gmPlus" aria-label="한 명 더하기">＋</button></div>
+      <div id="gmList"></div>
+    </div>
+    <div class="gm-sum"><span id="gmSumL"></span><b class="num" id="gmSum"></b></div>
+    <div class="cta-wrap"><button class="cta" id="gmApply" type="button">신청하고 계좌 받기</button></div>
   </section>
 
   <!-- ② 송금 -->
@@ -1195,7 +1228,7 @@ async function copy(text){
     ta.remove(); return ok;
   }
 }
-const SECTIONS = ["stepApply","stepPay","adminLogin","pwChange","admin"];
+const SECTIONS = ["stepApply","stepMember","stepPay","adminLogin","pwChange","admin"];
 // PC: 게스트 화면은 막고(안내 화면) 관리자 화면만 열어줌 (사용자 결정 2026-11-24). iPad는 PC처럼 보이는 경우가 있어 터치로 구분
 const ON_PC = !(/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
 const ADMIN_SECTIONS = ["adminLogin", "pwChange", "admin"];
@@ -1231,7 +1264,10 @@ function renderPublic(data){
   ["applyForm", "applyCta"].forEach(id => $(id).classList.toggle("hidden", done || !!data.closed || full));
   $("closedBox").classList.toggle("hidden", !data.closed);
   $("fullBox").classList.toggle("hidden", !full);
-  document.querySelectorAll(".fee").forEach(el => el.textContent = won(S.fee));
+  $("toMember").classList.toggle("hidden", !!data.closed || left === 0 || !!me || done);   // 휴무·마감·이미 신청했으면 숨김
+  GM.left = left;
+  // 송금·완료 화면 금액은 내 신청 기준 (회원전용 묶음이면 합계)
+  document.querySelectorAll(".fee").forEach(el => el.textContent = won(el.closest("#stepPay, #doneBox") ? myFee() : S.fee));
   $("acctText").textContent = S.account_no ? `${S.bank_name} ${prettyAcct(S.account_no)} ${S.holder}` : "계좌 미설정";
 }
 const APP_VER = "__APP_VER__";
@@ -1255,6 +1291,80 @@ const GT_LIST = ["회원", "소모임", "당근", "기타"];
 const GT_GUEST = t => t === "회원" ? "상도초회원게스트" : t;   // 게스트 화면에서만 쓰는 이름
 const GTC = t => "gt-" + (({ 회원: "m", 소모임: "s", 당근: "d" })[t] || "e");
 const picked = n => document.querySelector(`input[name="${n}"]:checked`)?.value;
+const myFee = () => me?.total || Number(S.fee) || 0;      // 보낼 금액: 묶음이면 인원 × 게스트비
+
+/* 회원전용 게스트 신청: 회원 이름 + 인원(남은 자리만큼) + 게스트마다 정보 → 합계를 회원 이름으로 한 번 입금 */
+const GM = { left: 0, guests: [] };
+const gmBlank = () => ({ name: "", age: "", gender: "", level: "", gtype: "회원" });
+function gmChips(i, key, list, label){
+  return `<div class="chips" role="radiogroup" aria-label="${label}">${list.map(([v, t], j) => {
+    const id = `gm${key}${i}_${j}`;
+    return `<input type="radio" name="gm${key}${i}" id="${id}" value="${v}" data-gi="${i}" data-gk="${key}"${GM.guests[i][key] === v ? " checked" : ""}><label for="${id}"${t.length > 6 ? ' class="wide"' : ""}>${t}</label>`;
+  }).join("")}</div>`;
+}
+function gmRender(){
+  const n = GM.guests.length, max = Math.max(GM.left, 1);
+  $("gmCount").textContent = `${n}명`;
+  $("gmLeft").textContent = `· 남은 자리 ${GM.left}명`;
+  $("gmMinus").disabled = n <= 1;
+  $("gmPlus").disabled = n >= max;
+  $("gmList").innerHTML = GM.guests.map((g, i) => `
+    <div class="gm-card">
+      <span class="gm-no">게스트 ${i + 1}</span>
+      <div class="field"><input data-gi="${i}" data-gk="name" maxlength="10" placeholder="게스트 이름" value="${esc(g.name)}" aria-label="게스트 ${i + 1} 이름"></div>
+      <div class="grid2">
+        <div class="field"><select data-gi="${i}" data-gk="age" aria-label="게스트 ${i + 1} 나이" required>
+          <option value="" disabled${g.age ? "" : " selected"}>나이대 선택</option>
+          ${["10대","20대","30대","40대","50대","60대"].map(a => `<option${g.age === a ? " selected" : ""}>${a}</option>`).join("")}
+        </select></div>
+        ${gmChips(i, "gender", [["남","남"],["여","여"]], "성별")}
+      </div>
+      ${gmChips(i, "level", [["A","A"],["B","B"],["C","C"],["D","D"],["초심","초심"]], "급수")}
+      ${gmChips(i, "gtype", [["회원","상도초회원게스트"],["소모임","소모임"],["당근","당근"],["기타","기타"]], "게스트 유형")}
+    </div>`).join("");
+  gmSum();
+}
+function gmSum(){
+  const n = GM.guests.length;
+  $("gmSumL").textContent = `${n}명 × ${won(S.fee)}`;
+  $("gmSum").textContent = won(n * Number(S.fee));
+  $("gmApply").textContent = `${n}명 신청하고 계좌 받기`;
+}
+$("gmList").addEventListener("input", e => { const t = e.target; if (t.dataset.gk) GM.guests[+t.dataset.gi][t.dataset.gk] = t.value; });
+$("gmList").addEventListener("change", e => { const t = e.target; if (t.dataset.gk) GM.guests[+t.dataset.gi][t.dataset.gk] = t.value; });
+$("gmPlus").addEventListener("click", () => { if (GM.guests.length < GM.left) { GM.guests.push(gmBlank()); gmRender(); $("gmBody").scrollTo({ top: $("gmBody").scrollHeight, behavior: "smooth" }); } });
+$("gmMinus").addEventListener("click", () => { if (GM.guests.length > 1) { GM.guests.pop(); gmRender(); } });
+$("toMember").addEventListener("click", async () => {
+  await loadPublic();
+  if (!GM.left) return toast("오늘 게스트 자리가 다 찼어요");
+  if (!GM.guests.length) GM.guests = [gmBlank()];
+  GM.guests = GM.guests.slice(0, GM.left);
+  gmRender(); show("stepMember");
+});
+$("gmBack").addEventListener("click", () => { show("stepApply"); loadPublic(); });
+async function applyGroup(){
+  const member = $("gmMember").value.trim();
+  if (!member) return toast("신청하는 회원 이름을 입력해주세요"), $("gmMember").focus();
+  for (const [i, g] of GM.guests.entries()) {
+    const who = g.name.trim() || `게스트 ${i + 1}`;
+    if (!g.name.trim()) return toast(`게스트 ${i + 1} 이름을 입력해주세요`);
+    if (!g.age) return toast(`${who}님 나이대를 골라주세요`);
+    if (!g.gender) return toast(`${who}님 성별을 골라주세요`);
+    if (!g.level) return toast(`${who}님 급수를 골라주세요`);
+    if (!g.gtype) return toast(`${who}님 게스트 유형을 골라주세요`);
+  }
+  const guests = GM.guests.map(g => ({ ...g, name: g.name.trim() }));
+  $("gmApply").disabled = true;
+  try {
+    const r = await api("/api/apply/group", { member, guests });
+    me = { group: true, name: member, guests, ...r };
+    try { localStorage.setItem(ME_KEY, JSON.stringify(me)); } catch {}
+    GM.guests = [];
+    toPay();
+  } catch (e) { toast(e.message); }
+  finally { $("gmApply").disabled = false; }
+}
+$("gmApply").addEventListener("click", applyGroup);
 async function apply(){
   const body = { name: $("name").value.trim(), age: $("age").value, gender: picked("gender"), level: picked("level"), gtype: picked("gtype") };
   if (!body.name) return toast("이름을 입력해주세요"), $("name").focus();
@@ -1275,7 +1385,10 @@ function toPay(){
   const renamed = me.pay_name !== me.name;   // 같은 날 동명이인이 있어 숫자가 붙은 경우
   $("payName").textContent = me.pay_name;
   $("payNameLabel").textContent = renamed ? "같은 이름이 있어서 입금자명을 이렇게 바꿔주세요" : "이 이름으로 보내주세요";
-  $("payHint").textContent = renamed ? "송금할 때 '받는 분에게 표시' 이름을 바꾸면 돼요" : "보내는 분 이름이 신청한 이름과 같아야 바로 확인돼요";
+  $("payHint").textContent = renamed ? "송금할 때 '받는 분에게 표시' 이름을 바꾸면 돼요"
+    : me.group ? `게스트 ${me.guests.length}명 합계 ${won(myFee())}을 한 번에 보내주세요`
+    : "보내는 분 이름이 신청한 이름과 같아야 바로 확인돼요";
+  document.querySelectorAll("#stepPay .fee").forEach(el => el.textContent = won(myFee()));
   $("copyNameBtn").classList.toggle("hidden", !renamed);
   $("pcWarn").classList.toggle("hidden", isMobile);
   lockPay(false);
@@ -1303,6 +1416,11 @@ function finish(){
   clearInterval(pollTimer);
   lockPay(false);
   $("kSheet").classList.add("hidden");   // 송금 안내창이 떠 있었으면 닫음 (완료 화면만 보이게)
+  $("meOne").classList.toggle("hidden", !!me.group);
+  $("meGroup").classList.toggle("hidden", !me.group);
+  if (me.group) $("meGroup").innerHTML = `<li><span>신청한 회원</span><b>${esc(me.name)}</b></li>` +
+    me.guests.map(g => `<li><span>${esc(g.name)}</span><b>${esc(g.age)} · ${esc(g.gender)} · ${esc(g.level)}</b></li>`).join("") +
+    `<li><span>게스트비 (${me.guests.length}명)</span><b class="num">${won(myFee())}</b></li>`;
   $("meName").textContent = me.name;
   $("meAgeGender").textContent = `${me.age} · ${me.gender}`;
   $("meLevel").textContent = me.level;
@@ -1344,7 +1462,7 @@ async function pay(m){
   if (!isMobile) return toast("휴대폰에서 눌러주세요");
   if (m === "toss") {
     // 토스 송금 딥링크(비공식 형식 — 실기기 테스트 필요)
-    const q = new URLSearchParams({ amount: S.fee, bank: S.bank_name, accountNo: S.account_no, origin: "qr" });
+    const q = new URLSearchParams({ amount: myFee(), bank: S.bank_name, accountNo: S.account_no, origin: "qr" });
     lockPay(true);      // 누르는 순간 잠금 (돌아온 걸 알 수 없는 브라우저도 있어서)
     return openApp("supertoss://send?" + q, null,
       () => { lockPay(false); toast("토스 앱이 없으면 계좌번호 복사를 이용해주세요"); }, sentBack);
@@ -1352,7 +1470,7 @@ async function pay(m){
   // 카카오페이 계좌송금 앱링크 (카카오페이 공식 가이드 v1.0): 은행·계좌·금액이 채워진 송금 화면
   const code = KAKAO_BANK[S.bank_name];
   if (!code) return kakaoGuide(acct);
-  const q = new URLSearchParams({ bank_code: code, bank_account_number: S.account_no, amount: S.fee });
+  const q = new URLSearchParams({ bank_code: code, bank_account_number: S.account_no, amount: myFee() });
   // 휴대폰 시험 결과(2026-11-16): kakaotalk:// 경유가 계좌·금액 채워진 송금 화면으로 열림. kakaopay:// 직접은 QR 스캔 화면이 떠서 안 씀
   lockPay(true);
   // 카톡 안 브라우저에서는 송금 화면이 같은 앱 안에서 열려 '화면이 가려졌다'는 신호가 안 옴
@@ -1561,7 +1679,7 @@ async function loadGuests(){
     ul.innerHTML = r.guests.map(g => `
       <li class="item">
         <span class="ava ${g.gender === "남" ? "m" : "f"}">${esc(g.name.slice(0,1))}</span>
-        <span class="who"><b>${esc(g.name)}</b>${g.pay_name !== g.name ? `<em>입금자명 ${esc(g.pay_name)}</em>` : ""}${g.manual ? `<em>수기</em>` : ""}${g.gtype ? `<em class="gt ${GTC(g.gtype)}">${esc(g.gtype)}</em>` : ""}
+        <span class="who"><b>${esc(g.name)}</b>${g.by_member ? `<em class="grp-tag">${esc(g.by_member)} 회원 · ${g.grp_n}명</em>` : ""}${g.pay_name !== g.name && !g.by_member ? `<em>입금자명 ${esc(g.pay_name)}</em>` : ""}${g.manual ? `<em>수기</em>` : ""}${g.gtype ? `<em class="gt ${GTC(g.gtype)}">${esc(g.gtype)}</em>` : ""}
           <span>${esc(g.age)} · ${esc(g.gender)} · ${esc(g.level)}${g.level === "초심" ? "" : "급"} · ${when(g.created_at, r.date)} 신청${g.paid_at ? `<b class="paid-at">${mdhm(g.paid_at)} 입금</b>` : ""}</span></span>
         <span class="act ed">
           ${g.status === "신청완료"
@@ -2054,6 +2172,7 @@ const DP = { page: 1, date: "" };    // date 비어 있으면 서버가 오늘�
 let DEPS = {};
 // 입금 한 줄의 처리 상태 표시 (목록·검색 공통)
 function depTag(x){
+  if (x.grp_names) return `<span class="tag-ok">${esc(x.by_member || "")} 회원 · 게스트 ${x.grp_names.split(" · ").length}명 (${esc(x.grp_names)}) 자동확인</span>`;
   return x.guest_id ? `<span class="tag-ok">${esc(x.guest_name || "삭제된 신청")}${x.guest_gtype ? ` · ${esc(x.guest_gtype)}` : ""} ${x.linked ? "매칭확인" : x.guest_manual ? "명단 추가됨" : "자동확인"}</span>`
     : x.fee_note ? `<span class="tag-ok">회비 · ${esc(x.fee_note)}</span>`
     : x.amount >= DP.clubFee ? `<span class="tag-fee">미정 · 눌러서 회비 처리</span>`
@@ -2083,7 +2202,7 @@ function renderLink(){
     const st = g.linked ? ["st-l", "다른 입금과 연결됨"] : g.status === "신청완료" ? ["st-p", "입금완료"] : ["st-w", "입금대기"];
     return `<button type="button" class="cand${LS.pick === g.id ? " on" : ""}${g.linked ? " done-g" : ""}" data-lg="${g.id}"${g.linked ? " disabled" : ""}>
       <span class="ck" aria-hidden="true"></span>
-      <span class="cn"><b>${esc(g.name)}${hit(g) ? ' <i class="role">이름 일치</i>' : ""}${g.gtype ? `<em class="gt ${GTC(g.gtype)}">${esc(g.gtype)}</em>` : ""}</b><span>${esc(g.age)} · ${esc(g.gender)} · ${esc(g.level)}${g.level === "초심" ? "" : "급"} · ${won(g.fee)}</span></span>
+      <span class="cn"><b>${esc(g.name)}${g.by_member ? `<em class="grp-tag">${esc(g.by_member)} 회원</em>` : ""}${hit(g) ? ' <i class="role">이름 일치</i>' : ""}${g.gtype ? `<em class="gt ${GTC(g.gtype)}">${esc(g.gtype)}</em>` : ""}</b><span>${esc(g.age)} · ${esc(g.gender)} · ${esc(g.level)}${g.level === "초심" ? "" : "급"} · ${won(g.fee)}</span></span>
       <span class="how ${st[0]}">${st[1]}</span></button>`;
   }).join("") : `<p class="sheet-sub" style="margin:20px 2px">이 날 게스트 명단이 없어요. 날짜를 바꿔보세요</p>`;
   const g = LS.guests.find(x => x.id === LS.pick);
