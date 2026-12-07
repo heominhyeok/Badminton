@@ -294,6 +294,35 @@ button{margin-top:10px;width:100%;border:0;border-radius:12px;padding:15px;backg
 <input name="key" placeholder="접속 키" autofocus><button>들어가기</button></form></body></html>'''
 
 
+# ── 주소 이사 (2026-12-08) ─────────────────────────────
+# 옛 주소(OLD_HOST)에서 슈퍼 관리자가 '백업 받기'를 누르면 그때부터 옛 서버는 새 주소 안내만 함.
+# 입금 알림(/api/hook/)은 새 서버로 그대로 전달. 관리자가 옛 서버를 다시 봐야 하면 /?stay 로 들어옴.
+OLD_HOST = os.environ.get('OLD_HOST') or 'badminton-production-6ec38252.up.railway.app'
+NEW_URL = os.environ.get('NEW_URL') or 'https://badminton-production-8cf8da51.up.railway.app'
+MOVED_PAGE = '''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#FFE300"><title>주소가 바뀌었어요</title>
+<style>body{font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;background:#fff;color:#1E1E1E;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}
+main{width:min(340px,88vw);text-align:center}.i{font-size:44px}h1{font-size:22px;margin:10px 0 8px}p{color:#6E6E73;font-size:15px;line-height:1.55;margin:0 0 18px}
+a.b{display:block;border-radius:14px;padding:16px;background:#FFE300;color:#1E1E1E;font-size:17px;font-weight:800;text-decoration:none}
+.u{margin-top:14px;font-size:12px;color:#8E8E93;word-break:break-all}.h{margin-top:18px;font-size:13px;color:#8E8E93;line-height:1.5}</style></head>
+<body><main><div class="i">🏸</div><h1>주소가 바뀌었어요</h1>
+<p>상도초 게스트 신청이 새 주소로 옮겼어요.<br>아래 버튼을 눌러 들어가 주세요.</p>
+<a class="b" href="NEW_URL/">새 주소로 가기</a><div class="u">NEW_URL</div>
+<p class="h">홈 화면에 추가해서 쓰셨다면<br>새 주소에서 다시 '홈 화면에 추가'해 주세요.</p></main></body></html>'''.replace('NEW_URL', NEW_URL)
+
+
+def is_old_host(h):
+    return (h.headers.get('Host') or '').split(':')[0] == OLD_HOST
+
+
+def moved(h):
+    """옛 주소이고 이사를 마쳤으면 True (관리자가 /?stay 로 들어온 경우는 제외)"""
+    if not is_old_host(h) or h.cookie('stay_old') == '1':
+        return False
+    with db() as con:
+        return bool(con.execute("SELECT 1 FROM setting WHERE key='moved_at'").fetchone())
+
+
 class ApiError(Exception):
     def __init__(self, msg, code=400):
         super().__init__(msg)
@@ -333,6 +362,49 @@ class H(SimpleHTTPRequestHandler):
 
     def is_local(self):
         return self.client_address[0] == '127.0.0.1' and 'Cf-Connecting-Ip' not in self.headers
+
+    def moving(self):
+        """옛 주소 이사 처리. 응답을 보냈으면 True"""
+        if is_old_host(self) and urlparse(self.path).query == 'stay':     # 관리자용: 옛 서버 계속 보기
+            self.send_response(302)
+            self.send_header('Set-Cookie', 'stay_old=1; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=86400')
+            self.send_header('Location', '/')
+            self.end_headers()
+            return True
+        if not moved(self):
+            return False
+        if self.path.startswith('/api/hook/'):           # 입금 알림은 새 서버로 그대로 전달
+            import urllib.request, urllib.error
+            n = int(self.headers.get('Content-Length') or 0)
+            raw = self.rfile.read(n) if self.command == 'POST' else None
+            req = urllib.request.Request(NEW_URL + self.path, data=raw, method=self.command,
+                                         headers={'Content-Type': self.headers.get('Content-Type') or 'application/json'})
+            try:
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    code, body = r.status, r.read()
+            except urllib.error.HTTPError as e:
+                code, body = e.code, e.read()
+            except Exception as e:  # noqa
+                code, body = 502, json.dumps({'error': f'새 서버로 전달 실패: {e}'}, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        if self.path.startswith('/api/'):
+            self.json({'error': f'주소가 바뀌었어요. 새 주소로 들어와 주세요: {NEW_URL}', 'moved_to': NEW_URL}, 410)
+            return True
+        if self.path.split('?')[0] in ('/sw.js', '/manifest.webmanifest', '/manifest.json') or '.' in self.path.split('?')[0].rsplit('/', 1)[-1]:
+            return False                                 # 아이콘·서비스워커 등은 그대로 (설치된 앱이 안내 화면을 받도록)
+        body = MOVED_PAGE.encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+        return True
 
     def gate(self):
         """접속 키 통과면 True. 아니면 응답을 보내고 False
@@ -396,6 +468,8 @@ class H(SimpleHTTPRequestHandler):
             raise ApiError('요청 형식이 잘못됐어요')
 
     def do_GET(self):
+        if self.moving():
+            return
         if not self.gate():
             return
         if self.path.startswith('/api/'):
@@ -410,6 +484,8 @@ class H(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        if self.moving():
+            return
         if not self.gate():
             return
         if self.path.startswith('/api/'):
@@ -1821,6 +1897,9 @@ def admin_backup(h, q, d):
     h.send_header('Cache-Control', 'no-store')
     h.end_headers()
     h.wfile.write(data)
+    if is_old_host(h):      # 옛 주소에서 백업을 받으면 이때부터 옛 서버는 새 주소 안내만 (새 신청이 옛 서버에 쌓이지 않게)
+        with LOCK, db() as con:
+            con.execute("INSERT INTO setting(key,value) VALUES ('moved_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now(),))
 
 
 def admin_backup_restore(h, q, d):
