@@ -380,8 +380,8 @@ class H(SimpleHTTPRequestHandler):
 
     def body(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if self.path.startswith('/api/admin/club/import'):     # 엑셀 파일 그대로
-            if n > 10_000_000: raise ApiError('파일이 너무 커요')
+        if self.path.startswith('/api/admin/club/import') or self.path.startswith('/api/admin/backup/restore'):     # 파일 그대로
+            if n > 100_000_000: raise ApiError('파일이 너무 커요')
             return {'_raw': self.rfile.read(n)}
         if n > 20000:
             raise ApiError('요청이 너무 커요')
@@ -428,7 +428,7 @@ class H(SimpleHTTPRequestHandler):
                     raise ApiError('관리자 로그인이 필요해요', 401)
                 if sess['must_change'] and p not in ('/api/admin/me', '/api/admin/logout', '/api/admin/password'):
                     raise ApiError('처음 비밀번호를 먼저 바꿔주세요', 403)
-                if (p.startswith('/api/admin/users') or p in ('/api/admin/deposits/delete', '/api/admin/club/import')) and not sess['super']:
+                if (p.startswith('/api/admin/users') or p in ('/api/admin/deposits/delete', '/api/admin/club/import', '/api/admin/backup', '/api/admin/backup/restore')) and not sess['super']:
                     raise ApiError('슈퍼 관리자만 할 수 있어요', 403)
                 if sess.get('viewer') and method == 'POST' and p not in VIEWER_OK:
                     raise ApiError('보기 전용 관리자예요. 수정은 할 수 없어요', 403)
@@ -1792,6 +1792,79 @@ def admin_password(h, q, d):
     h.json({'ok': True})
 
 
+
+# ── 데이터 백업·옮기기 (슈퍼 관리자만) ─────────────────
+BACKUP_FILES = ('badminton.db', 'admin.json', 'hook_key.txt', 'access_key.txt', 'vapid_private.pem', 'hook.log', 'push.log')
+
+
+def admin_backup(h, q, d):
+    """데이터 폴더 전체를 zip 한 개로 (DB는 쓰는 중이어도 안전하게 복사)"""
+    import io, zipfile, tempfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        tmp = tempfile.mktemp(suffix='.db', dir=DATA)
+        try:
+            with db() as src:
+                dst = sqlite3.connect(tmp); src.backup(dst); dst.close()
+            z.write(tmp, 'badminton.db')
+        finally:
+            if os.path.exists(tmp): os.remove(tmp)
+        for f in BACKUP_FILES[1:]:
+            fp = os.path.join(DATA, f)
+            if os.path.exists(fp): z.write(fp, f)
+    data = buf.getvalue()
+    stamp = datetime.now(KST).strftime('%Y%m%d-%H%M')
+    h.send_response(200)
+    h.send_header('Content-Type', 'application/zip')
+    h.send_header('Content-Disposition', f'attachment; filename="badminton-backup-{stamp}.zip"')
+    h.send_header('Content-Length', str(len(data)))
+    h.send_header('Cache-Control', 'no-store')
+    h.end_headers()
+    h.wfile.write(data)
+
+
+def admin_backup_restore(h, q, d):
+    """백업 zip 으로 지금 데이터를 통째로 바꿈. 바꾸기 전 데이터는 data/before-restore-시각/ 에 남겨 둠"""
+    import io, zipfile, tempfile, shutil
+    raw = d.get('_raw') or b''
+    try:
+        z = zipfile.ZipFile(io.BytesIO(raw))
+        names = set(z.namelist())
+    except zipfile.BadZipFile:
+        raise ApiError('백업 파일(zip)이 아니에요')
+    if 'badminton.db' not in names:
+        raise ApiError('백업 파일 안에 데이터(badminton.db)가 없어요')
+    tmp = tempfile.mktemp(suffix='.db', dir=DATA)
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(z.read('badminton.db'))
+        try:
+            c = sqlite3.connect(tmp)
+            ok = c.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+            n = c.execute('SELECT COUNT(*) FROM guest').fetchone()[0]
+            c.close()
+        except sqlite3.DatabaseError:
+            ok = False
+        if not ok:
+            raise ApiError('백업 데이터가 손상됐어요')
+        with LOCK:
+            keep = os.path.join(DATA, 'before-restore-' + datetime.now(KST).strftime('%Y%m%d-%H%M%S'))
+            os.makedirs(keep, exist_ok=True)
+            for f in BACKUP_FILES:
+                fp = os.path.join(DATA, f)
+                if os.path.exists(fp): shutil.copy2(fp, os.path.join(keep, f))
+            src = sqlite3.connect(tmp); dst = sqlite3.connect(DB_FILE)
+            src.backup(dst); dst.close(); src.close()
+            for f in BACKUP_FILES[1:]:
+                if f in names:
+                    with open(os.path.join(DATA, f), 'wb') as out:
+                        out.write(z.read(f))
+            init_db()
+            SESSIONS.clear()
+    finally:
+        if os.path.exists(tmp): os.remove(tmp)
+    h.json({'ok': True, 'guests': n}, headers={'Set-Cookie': 'gp_admin=; Path=/; Max-Age=0'})
+
 ROUTES = {
     ('GET', '/api/public'): public_info,
     ('GET', '/api/public/guests'): public_guests,
@@ -1841,6 +1914,8 @@ ROUTES = {
     ('POST', '/api/admin/fees/undo'): admin_fee_undo,
     ('POST', '/api/admin/club/import'): admin_club_import,
     ('GET', '/api/admin/club/export'): admin_club_export,
+    ('GET', '/api/admin/backup'): admin_backup,
+    ('POST', '/api/admin/backup/restore'): admin_backup_restore,
     ('GET', '/api/admin/club/report'): admin_club_report,
     ('GET', '/api/admin/club/report.xlsx'): admin_club_report_xlsx,
     ('GET', '/api/admin/balance'): admin_balance,

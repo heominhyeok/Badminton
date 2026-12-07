@@ -930,6 +930,10 @@
         <p class="hint">처음 비밀번호는 0000이에요. 처음 로그인하면 바로 바꾸게 돼요</p>
         <ul class="list" id="uList"></ul>
         <div class="pager"><button type="button" id="uPrev" aria-label="이전 페이지">‹</button><span class="num" id="uPage">1 / 1</span><button type="button" id="uNext" aria-label="다음 페이지">›</button></div>
+        <p class="lbl">데이터 백업 · 옮기기</p>
+        <div class="adduser"><button type="button" id="bkDown" style="flex:1;padding:13px 0">백업 받기</button><button type="button" id="bkUp" style="flex:1;padding:13px 0;background:var(--line,#ddd);color:var(--ink)">백업 올리기</button></div>
+        <input type="file" id="bkFile" accept=".zip,application/zip" class="hidden">
+        <p class="hint">게스트·회원·회비·입금·장부·관리자·알림 키까지 zip 한 개로 받아요. 올리면 지금 데이터가 그 파일 내용으로 통째로 바뀌어요 (바뀌기 전 데이터는 서버에 따로 남겨 둬요)</p>
       </div>
       <div class="cta-wrap ed" id="saveWrap"><button class="cta" id="saveBtn" type="button">저장</button></div>
     </div>
@@ -2222,6 +2226,32 @@ $("xGo").addEventListener("click", async () => {
     a.href = url; a.download = `상도초클럽_회비현황_${xYear}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     $("xSheet").classList.add("hidden"); toast(`${xYear}년 회비 현황을 받았어요`);
+  } catch (e) { adminFail(e); }
+});
+
+/* 데이터 백업 받기 / 올리기 (슈퍼 관리자) */
+$("bkDown").addEventListener("click", async () => {
+  try {
+    const r = await fetch("/api/admin/backup");
+    if (!r.ok) { const j = await r.json().catch(() => ({})); const err = new Error(j.error || "백업을 받지 못했어요"); err.status = r.status; throw err; }
+    const name = (r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/)?.[1] || "badminton-backup.zip";
+    const url = URL.createObjectURL(await r.blob()), a = document.createElement("a");
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast("백업 파일을 받았어요");
+  } catch (e) { adminFail(e); }
+});
+$("bkUp").addEventListener("click", () => $("bkFile").click());
+$("bkFile").addEventListener("change", async () => {
+  const f = $("bkFile").files[0]; $("bkFile").value = "";
+  if (!f) return;
+  if (!confirm(`'${f.name}' 로 지금 데이터를 통째로 바꿀까요?\n게스트·회원·회비·입금 기록이 모두 이 파일 내용으로 바뀌어요.`)) return;
+  try {
+    const r = await fetch("/api/admin/backup/restore", { method: "POST", headers: { "Content-Type": "application/zip" }, body: f });
+    const j = await r.json().catch(() => ({ error: "서버 응답을 읽지 못했어요" }));
+    if (!r.ok) { const err = new Error(j.error || "올리지 못했어요"); err.status = r.status; throw err; }
+    toast(`데이터를 옮겼어요 (게스트 기록 ${j.guests}건). 다시 로그인해주세요`);
+    setTimeout(() => location.reload(), 1800);
   } catch (e) { adminFail(e); }
 });
 
