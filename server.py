@@ -120,6 +120,8 @@ def init_db():
             con.execute('ALTER TABLE ledger ADD COLUMN in_bal INTEGER NOT NULL DEFAULT 1')   # 직접 적은 줄: 1 = 잔액에 반영, 0 = 이미 은행 알림으로 잡힌 돈
         if 'dep_id' not in [r[1] for r in con.execute('PRAGMA table_info(ledger)')]:
             con.execute('ALTER TABLE ledger ADD COLUMN dep_id INTEGER')   # 이자·캐시백 입금 알림에서 온 수입이면 그 입금
+        if 'refund_at' not in [r[1] for r in con.execute('PRAGMA table_info(guest)')]:
+            con.execute('ALTER TABLE guest ADD COLUMN refund_at TEXT')   # 환불한 시각 (status='환불', 명단엔 남김)
         if 'gtype' not in [r[1] for r in con.execute('PRAGMA table_info(guest)')]:
             con.execute("ALTER TABLE guest ADD COLUMN gtype TEXT NOT NULL DEFAULT ''")   # 게스트 유형: 회원 | 소모임 | 당근 | 기타 (게스트 화면에선 '회원'을 '상도초회원게스트'로 보여줌)
         con.execute("UPDATE guest SET gtype='회원' WHERE gtype='상도초회원게스트'")
@@ -201,7 +203,7 @@ def counts(meet_date):
         if r['status'] == '신청완료':
             c['confirmed'] += r['n']
             c['male' if r['gender'] == '남' else 'female'] += r['n']
-        else:
+        elif r['status'] == '입금대기':     # '환불'은 자리 수에 안 셈
             c['pending'] += r['n']
     return c
 
@@ -570,7 +572,7 @@ def apply(h, q, d):
     if not s['account_no']: raise ApiError('아직 입금 계좌가 설정되지 않았어요. 총무에게 알려주세요')
     with LOCK, db() as con:
         # 같은 날 이름만 같아도 막음 (다른 브라우저로 다시 신청하는 것 방지, 사용자 결정 2026-11-18)
-        dup = con.execute("SELECT 1 FROM guest WHERE meet_date=? AND REPLACE(name,' ','')=?",
+        dup = con.execute("SELECT 1 FROM guest WHERE meet_date=? AND REPLACE(name,' ','')=? AND status<>'환불'",
                           (s['meet_date'], name.replace(' ', ''))).fetchone()
         if dup:
             raise ApiError('이미 같은 이름으로 신청한 사람이 있어요. 게스트 본인이 신청해주세요', 409)
@@ -651,7 +653,7 @@ def apply_group(h, q, d):
         if not con.execute("SELECT 1 FROM member WHERE REPLACE(name,' ','')=? AND status<>'탈퇴'", (member.replace(' ', ''),)).fetchone():
             raise ApiError('회원 명단에 없는 이름이에요. 회원 이름을 확인해주세요', 404)
         for name, *_ in guests:
-            if con.execute("SELECT 1 FROM guest WHERE meet_date=? AND REPLACE(name,' ','')=?", (s['meet_date'], name.replace(' ', ''))).fetchone():
+            if con.execute("SELECT 1 FROM guest WHERE meet_date=? AND REPLACE(name,' ','')=? AND status<>'환불'", (s['meet_date'], name.replace(' ', ''))).fetchone():
                 raise ApiError(f'{name}님은 오늘 이미 신청돼 있어요', 409)
         used = con.execute('SELECT COUNT(*) FROM guest WHERE meet_date=?', (s['meet_date'],)).fetchone()[0]
         left = int(s['max_guests'] or 0) - used
@@ -994,7 +996,7 @@ def admin_deposits(h, q, d):
         pages = max(1, -(-total // size)); page = min(page, pages)
         rows = [dict(r) for r in con.execute(
             '''SELECT d.id, d.received_at, d.sender, d.amount, d.guest_id, d.fee_note, d.linked, g.name guest_name, g.gtype guest_gtype, g.status guest_status, g.token LIKE 'manual-%' guest_manual,
-                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names,
+                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name || CASE WHEN x.status='환불' THEN '(환불)' ELSE '' END, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names,
                       (SELECT b.title FROM ledger b WHERE b.dep_id=d.id LIMIT 1) book_title
                FROM deposit d LEFT JOIN guest g ON g.id=d.guest_id WHERE substr(d.received_at,1,10)=?
                ORDER BY d.id DESC LIMIT ? OFFSET ?''',
@@ -1043,7 +1045,7 @@ def admin_deposit_search(h, q, d):
         rows = [dict(r) for r in con.execute(
             '''SELECT d.id, d.received_at, d.sender, d.amount, d.guest_id, d.fee_note, d.linked, g.name guest_name, g.gtype guest_gtype, g.status guest_status,
                       g.token LIKE 'manual-%' guest_manual,
-                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names,
+                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name || CASE WHEN x.status='환불' THEN '(환불)' ELSE '' END, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names,
                       (SELECT b.title FROM ledger b WHERE b.dep_id=d.id LIMIT 1) book_title
                FROM deposit d LEFT JOIN guest g ON g.id=d.guest_id
                WHERE REPLACE(d.sender,' ','') LIKE ? OR REPLACE(COALESCE(d.fee_note,''),' ','') LIKE ? OR REPLACE(COALESCE(g.name,''),' ','') LIKE ?
@@ -1340,9 +1342,9 @@ def admin_guests(h, q, d):
         pages = max(1, -(-total // size)); page = min(page, pages)
         # 입금대기를 먼저, 그다음 신청 순서
         rows = [dict(r) for r in con.execute(
-            f'''SELECT id,name,phone4,age,gender,level,gtype,pay_name,fee,status,created_at,paid_at,token LIKE 'manual-%' manual,by_member,
+            f'''SELECT id,name,phone4,age,gender,level,gtype,pay_name,fee,status,created_at,paid_at,refund_at,token LIKE 'manual-%' manual,by_member,
                 (SELECT COUNT(*) FROM guest x WHERE x.grp=guest.grp AND guest.grp<>'') grp_n FROM guest WHERE {where}
-                ORDER BY CASE status WHEN '입금대기' THEN 0 ELSE 1 END, id LIMIT ? OFFSET ?''', args + [size, (page - 1) * size])]
+                ORDER BY CASE status WHEN '입금대기' THEN 0 WHEN '환불' THEN 2 ELSE 1 END, id LIMIT ? OFFSET ?''', args + [size, (page - 1) * size])]
         paid_sum = con.execute("SELECT COALESCE(SUM(fee),0) FROM guest WHERE meet_date=? AND status='신청완료'", (date,)).fetchone()[0]
     h.json({'date': date, 'guests': rows, 'counts': counts(date), 'paid_sum': paid_sum, 'page': page, 'pages': pages, 'total': total})
 
@@ -1369,7 +1371,7 @@ def admin_add(h, q, d):
             dep = con.execute('SELECT id, received_at, guest_id, fee_note FROM deposit WHERE id=?', (dep_id,)).fetchone()
             if not dep: raise ApiError('입금 알림을 찾을 수 없어요', 404)
             if dep['guest_id'] or dep['fee_note']: raise ApiError('이미 처리된 입금이에요', 409)
-        if con.execute("SELECT 1 FROM guest WHERE meet_date=? AND REPLACE(name,' ','')=?",
+        if con.execute("SELECT 1 FROM guest WHERE meet_date=? AND REPLACE(name,' ','')=? AND status<>'환불'",
                        (date, name.replace(' ', ''))).fetchone():
             raise ApiError('이미 같은 이름이 이 날 명단에 있어요', 409)
         pay_name, n = name, 1
@@ -1426,7 +1428,9 @@ def admin_delete(h, q, d):
                 con.execute("INSERT INTO ledger(date, kind, title, amount, src, at, raw, created_at, in_bal) VALUES (?,'지출',?,?,'manual',?,?,?,1)",
                             (t[:10], title, g['fee'], t, 'refund:' + '|'.join(names), t))
                 msg = f"환불했어요 · 통장 잔액에서 {g['fee']:,}원 뺐어요"
-        con.execute('DELETE FROM guest WHERE id=?', (g['id'],))
+            con.execute("UPDATE guest SET status='환불', refund_at=? WHERE id=?", (t, g['id']))   # 명단엔 '환불'로 남김 (사용자 결정 2026-12-08)
+        else:
+            con.execute('DELETE FROM guest WHERE id=?', (g['id'],))
     h.json({'ok': True, 'msg': msg})
 
 
