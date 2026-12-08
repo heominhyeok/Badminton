@@ -720,6 +720,13 @@ def close_months(con):
         ym = club.ym_add(ym, 1)
 
 
+def closed_guard(con, ym):
+    """잔액이 확정된 달(month_close 에 있는 달)의 입금·장부는 지울 수 없음 — 확정 잔액이 바뀌면 안 됨 (사용자 결정 2026-12-08)"""
+    close_months(con)
+    if con.execute('SELECT 1 FROM month_close WHERE ym=?', (ym,)).fetchone():
+        raise ApiError(f'{int(ym[5:])}월은 잔액이 확정된 달이라 지울 수 없어요')
+
+
 def month_end_balance(con, ym):
     """그 달 말 잔액: 확정된 값이 있으면 그것, 없으면 계산 (이번 달이면 지금)"""
     r = con.execute('SELECT balance FROM month_close WHERE ym=?', (ym,)).fetchone()
@@ -821,6 +828,8 @@ def admin_book_save(h, q, d):
 
 def admin_book_delete(h, q, d):
     with db() as con:
+        row = con.execute('SELECT date FROM ledger WHERE id=?', (d.get('id'),)).fetchone()
+        if row: closed_guard(con, row['date'][:7])
         con.execute('DELETE FROM ledger WHERE id=?', (d.get('id'),))
     h.json({'ok': True})
 
@@ -1007,17 +1016,16 @@ def admin_deposit_book(h, q, d):
 
 
 def admin_deposit_delete(h, q, d):
-    """입금 알림 기록 한 줄 삭제 (슈퍼 관리자만). 게스트 신청 상태는 그대로, 통장 잔액에서는 빠짐,
+    """입금 알림 기록 한 줄 삭제 (슈퍼 관리자만). 잔액이 확정된 달(지난달 등)의 알림은 못 지움. 게스트 신청 상태는 그대로, 통장 잔액에서는 빠짐,
     이 알림으로 처리된 회비(fee.deposit_id)는 같이 지움 — 잘못 온 알림이면 회비 현황에서도 빠지게"""
     dep_id = d.get('id')
     with LOCK, db() as con:
+        x = con.execute('SELECT received_at FROM deposit WHERE id=?', (dep_id,)).fetchone()
+        if x: closed_guard(con, x['received_at'][:7])
         mids = [r[0] for r in con.execute("SELECT DISTINCT member_id FROM fee WHERE deposit_id=? AND kind='납부'", (dep_id,))]
         fees = con.execute("DELETE FROM fee WHERE deposit_id=? AND kind='납부'", (dep_id,)).rowcount
-        x = con.execute('SELECT received_at FROM deposit WHERE id=?', (dep_id,)).fetchone()
-        con.execute('DELETE FROM deposit WHERE id=?', (dep_id,))
+        con.execute('DELETE FROM deposit WHERE id=?', (dep_id,))           # 이번 달 잔액에서 빠짐 (확정된 달은 위에서 막음)
         con.execute('DELETE FROM ledger WHERE dep_id=?', (dep_id,))        # 이 입금으로 넣은 통장관리 수입도
-        if x:   # 통장 잔액에서도 빠지게: 그 달 이후 자동 확정 잔액은 지우고 다시 계산 (관리자가 고친 달은 그대로)
-            con.execute('DELETE FROM month_close WHERE auto=1 AND ym>=?', (x['received_at'][:7],))
         if mids: sync_since(con, mids)
     h.json({'ok': True, 'fees': fees})
 
