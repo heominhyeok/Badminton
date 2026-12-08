@@ -299,6 +299,30 @@ button{margin-top:10px;width:100%;border:0;border-radius:12px;padding:15px;backg
 # 입금 알림(/api/hook/)은 새 서버로 그대로 전달. 관리자가 옛 서버를 다시 봐야 하면 /?stay 로 들어옴.
 OLD_HOST = os.environ.get('OLD_HOST') or 'badminton-production-6ec38252.up.railway.app'
 NEW_URL = os.environ.get('NEW_URL') or 'https://badminton-production-8cf8da51.up.railway.app'
+MOVING_PAGE = '''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#FFE300"><title>새 주소로 옮기는 중</title>
+<meta http-equiv="refresh" content="3;url=__HREF__">
+<style>body{font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;background:#fff;color:#1E1E1E;display:grid;place-items:center;height:100vh;height:100dvh;margin:0;text-align:center}
+@media (prefers-color-scheme: dark){body{background:#121212;color:#F2F2F2}.bar{background:#2A2A2A !important}}
+main{width:min(300px,82vw);word-break:keep-all}h1{font-size:20px;margin:0 0 6px}p{margin:0;font-size:14px;color:#8E8E93}
+.road{position:relative;margin:34px 0 10px;height:34px}
+.bar{position:absolute;left:0;right:0;bottom:0;height:8px;border-radius:99px;background:#EFEFF1;overflow:hidden}
+.fill{height:100%;width:0;background:#FFE300;border-radius:99px;animation:f 1.2s cubic-bezier(.4,0,.2,1) forwards}
+.shut{position:absolute;bottom:4px;left:0;font-size:26px;transform:translateX(-50%);animation:m 1.2s cubic-bezier(.4,0,.2,1) forwards}
+.ends{display:flex;justify-content:space-between;font-size:12px;color:#8E8E93;font-weight:600}
+@keyframes f{to{width:100%}}@keyframes m{0%{left:0}50%{bottom:16px}100%{left:100%;bottom:4px}}
+a{display:inline-block;margin-top:26px;font-size:13px;color:#8E8E93}</style></head>
+<body><main><h1>새 주소로 이동 중이에요</h1><p>옛날 주소로 들어오셨어요<br>잠깐만 기다려 주세요</p>
+<div class="road"><div class="bar"><div class="fill"></div></div><div class="shut">🏸</div></div>
+<div class="ends"><span>옛날 주소</span><span>새 주소</span></div>
+<a href="__HREF__">안 넘어가면 여기를 눌러주세요</a></main>
+<script>setTimeout(function(){location.replace(__TO__)},1200)</script></body></html>'''
+
+
+def html_esc(t):
+    return str(t).replace('&', '&amp;').replace('"', '&quot;').replace('<', '&lt;').replace('>', '&gt;')
+
+
 def is_old_host(h):
     return (h.headers.get('Host') or '').split(':')[0] == OLD_HOST
 
@@ -377,7 +401,19 @@ class H(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return True
-        self.send_response(302 if self.command == 'GET' else 307)      # 307: POST 도 그대로 새 서버로
+        if self.command == 'GET' and not self.path.startswith('/api/'):
+            # 화면 요청: 302 대신 '새 주소로 옮기는 중' 화면을 주고 바로 넘김
+            # (옛날 주소에 설치된 앱의 예전 서비스 워커도 이 화면은 받을 수 있어서 '인터넷 연결 안 됨'이 안 뜸)
+            to = json.dumps(NEW_URL + self.path)
+            body = MOVING_PAGE.replace('__TO__', to).replace('__HREF__', html_esc(NEW_URL + self.path)).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        self.send_response(307)                          # API: POST 도 그대로 새 서버로
         self.send_header('Location', NEW_URL + self.path)
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', '0')
@@ -457,6 +493,8 @@ class H(SimpleHTTPRequestHandler):
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.send_header('Content-Length', str(len(INDEX_HTML)))
             self.send_header('Cache-Control', 'no-cache')
+            # 옛날 주소에 설치된 앱의 예전 서비스 워커가 새 주소 화면을 받을 수 있게 (없으면 '인터넷 연결 안 됨'이 먼저 뜸, 2026-12-08)
+            self.send_header('Access-Control-Allow-Origin', '*')
             self.end_headers()
             return self.wfile.write(INDEX_HTML)
         return super().do_GET()
