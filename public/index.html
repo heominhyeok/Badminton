@@ -16,7 +16,10 @@
 <meta property="og:image:height" content="400">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="manifest" href="/manifest.json">
-<meta name="theme-color" content="#FFFFFF">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)">
+<!-- 화면이 밝은·어두운 모드를 직접 지원한다고 알림 → 삼성 인터넷·크롬의 '웹페이지 어둡게'가 색을 억지로 뒤집지 않음 (2026-12-08) -->
+<meta name="color-scheme" content="light dark">
 <meta name="application-name" content="상도초 게스트 관리">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -26,13 +29,14 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <style>
   :root{
+    color-scheme:light dark;
     --bg:#FFFFFF; --ink:#1E1E1E; --sub:#8E8E93; --faint:#B0B0B5; --line:#EDEDED; --field:#F5F5F7;
     --yellow:#FFE300; --on-yellow:#1E1E1E;
     --slate:#7C9799; --green:#3C8C76; --coral:#E8836C;
     --green-soft:#E6F2EE; --coral-soft:#FCEDE9;
   }
   @media (prefers-color-scheme: dark){
-    :root:not([data-theme="light"]){ --bg:#121212; --ink:#F2F2F2; --line:#262626; --field:#1E1E1E; --green-soft:#16302A; --coral-soft:#3A221C; }
+    :root:not([data-theme="light"]){ --bg:#121212; --ink:#F2F2F2; --line:#2E2E2E; --field:#1E1E1E; --sub:#A8A8AD; --faint:#8A8A8F; --green-soft:#16302A; --coral-soft:#3A221C; }
   }
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{height:100%;overflow:hidden}
@@ -100,7 +104,8 @@
     background-repeat:no-repeat;background-position:right 14px center}
   .field select:invalid{color:var(--faint)}
   .chips{display:flex;gap:6px}
-  .chips input{position:absolute;opacity:0;pointer-events:none}
+  .chips{position:relative}
+  .chips input{position:absolute;left:0;top:0;width:1px !important;height:1px;margin:0;padding:0;opacity:0;pointer-events:none}   /* 숨긴 라디오가 화면 밖으로 넓어져 가로 스크롤 생기던 것 (2026-12-08) */
   .chips label{flex:1;min-width:0;white-space:nowrap;text-align:center;padding:11px 0;border-radius:12px;background:var(--field);font-size:14px;font-weight:600;cursor:pointer}
   .chips input:checked + label{background:var(--ink);color:var(--bg)}
   .chips input:focus-visible + label{outline:2px solid var(--ink);outline-offset:2px}
@@ -258,6 +263,12 @@
   .bact{display:flex;gap:8px;padding:8px 0 calc(10px + env(safe-area-inset-bottom));flex:none}
   .bact .cta{flex:1;padding:13px;font-size:15px}
   .sheet-scroll{max-height:66vh;overflow-y:auto;margin:0 -4px;padding:0 4px}
+  .dc-list{display:flex;flex-direction:column;gap:8px}
+  .dc-list button{display:block;width:100%;text-align:left;border:0;border-radius:12px;background:var(--field);padding:13px 16px}
+  .dc-list b{display:block;font-size:15px}.dc-list span{display:block;font-size:12px;color:var(--sub);margin-top:2px}
+  .dc-book{display:flex;gap:8px;margin-top:10px}
+  .dc-book input{flex:1;min-width:0;border:0;border-radius:12px;background:var(--field);padding:12px 14px;font-size:16px}
+  .dc-book button{flex:none;border:0;border-radius:12px;padding:0 18px;background:var(--ink);color:var(--bg);font-weight:700}
   .sheet-sub{font-size:13px;color:var(--sub);margin:-8px 0 10px}
   .sheet-row{display:flex;justify-content:space-between}
   .sheet-row .sheet-close{width:auto;padding:12px 4px 2px}
@@ -494,7 +505,7 @@
   #setMeet > *{flex:none}
 
   .sheet-bg{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:flex-end;justify-content:center;z-index:8;animation:fade .2s both}
-  .sheet{max-height:92vh;max-height:92dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;width:100%;max-width:420px;background:var(--bg);border-radius:20px 20px 0 0;padding:22px 20px calc(14px + env(safe-area-inset-bottom));animation:up .25s cubic-bezier(.2,.9,.3,1) both}
+  .sheet{overflow-x:hidden;max-height:92vh;max-height:92dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;width:100%;max-width:420px;background:var(--bg);border-radius:20px 20px 0 0;padding:22px 20px calc(14px + env(safe-area-inset-bottom));animation:up .25s cubic-bezier(.2,.9,.3,1) both}
   .sheet-copied{display:inline-block;font-size:12px;font-weight:700;color:var(--green);background:var(--green-soft);padding:4px 10px;border-radius:999px;margin-bottom:10px}
   .sheet h3{font-size:19px;font-weight:700;letter-spacing:-.03em;margin-bottom:12px}
   .steps{list-style:none;counter-reset:s;display:grid;gap:9px;margin-bottom:14px}
@@ -1173,6 +1184,25 @@
     <div class="cands ls-list" id="lsList"></div>
     <button class="cta" type="button" id="lsSave" style="margin-top:10px" disabled>게스트를 골라주세요</button>
     <button class="sheet-close" type="button" id="lsClose">닫기</button>
+  </div>
+</div>
+
+<!-- 미정 입금: 처리 방법 고르기 -->
+<div class="sheet-bg hidden" id="dcSheet">
+  <div class="sheet field" role="dialog" aria-modal="true" aria-labelledby="dcTitle">
+    <h3 id="dcTitle">이 입금을 어떻게 처리할까요?</h3>
+    <p class="sheet-sub" id="dcSub"></p>
+    <div class="dc-list">
+      <button type="button" data-dc="fee"><b>회비로 처리</b><span>회원을 골라 몇 월분인지 넣어요</span></button>
+      <button type="button" data-dc="link"><b>게스트 명단과 연결</b><span>이미 신청한 게스트의 입금이면</span></button>
+      <button type="button" data-dc="add"><b>게스트로 새로 추가</b><span>신청 없이 입금만 한 게스트면 명단에 넣어요</span></button>
+      <button type="button" data-dc="book"><b>통장관리 내역으로</b><span>회비·게스트비가 아닌 수입 (후원금 등)</span></button>
+    </div>
+    <div class="dc-book hidden" id="dcBook">
+      <input id="dcTitle2" maxlength="40" placeholder="항목 (예: 후원금)" aria-label="통장관리 항목">
+      <button type="button" id="dcBookSave">넣기</button>
+    </div>
+    <button class="sheet-close" type="button" id="dcClose">닫기</button>
   </div>
 </div>
 
@@ -2263,11 +2293,11 @@ function depTag(x){
   if (x.grp_names) return `<span class="tag-ok">${esc(x.by_member || "")} 회원 · 게스트 ${x.grp_names.split(" · ").length}명 (${esc(x.grp_names)}) 자동확인</span>`;
   return x.guest_id ? `<span class="tag-ok">${esc(x.guest_name || "삭제된 신청")}${x.guest_gtype ? ` · ${esc(x.guest_gtype)}` : ""} ${x.linked ? "매칭확인" : x.guest_manual ? "명단 추가됨" : "자동확인"}</span>`
     : x.fee_note ? `<span class="tag-ok">회비 · ${esc(x.fee_note)}</span>`
-    : x.amount >= DP.clubFee ? `<span class="tag-fee">미정 · 눌러서 회비 처리</span>`
-    : `<span class="tag-add">+ 눌러서 명단 추가</span>`;
+    : x.book_title ? `<span class="tag-ok">통장 내역 · ${esc(x.book_title)}</span>`
+    : `<span class="tag-fee">미정 (회비·게스트·내역)</span>`;
 }
 // 처리 안 된 입금 옆 '명단 연결' 버튼 (게스트 명단의 한 사람과 직접 연결)
-const linkBtn = x => x.guest_id || x.fee_note ? "" : `<button type="button" class="tag-link ed" data-link="${x.id}">명단 연결</button>`;
+const linkBtn = () => "";   // 미정 입금은 한 줄 태그만 → 누르면 처리 방법 고르기 (2026-12-08)
 /* 입금 ↔ 게스트 명단 연결: 이름을 골라 연결 → '홍길동 매칭확인', 입금대기였으면 입금완료로 */
 const LS = { dep: null, date: "", guests: [], pick: null };
 function openLink(x){
@@ -2314,8 +2344,31 @@ $("lsSave").addEventListener("click", async () => {
 // 처리 안 된 입금을 누르면: 회비 금액 이상이면 회비, 아니면 게스트비
 function openDeposit(x){
   if (!x || ME?.viewer) return;
-  return x.amount >= DP.clubFee ? openFee(x) : openManual(x);
+  if (x.fee_note) return openFee(x);                 // 회비로 처리된 것 → 처리 취소하고 다시 고르기
+  if (x.book_title) return toast("통장관리에서 그 내역을 지우면 다시 고를 수 있어요");
+  DC.dep = x;
+  $("dcSub").textContent = `${+x.received_at.slice(5, 7)}/${+x.received_at.slice(8, 10)} ${x.received_at.slice(11, 16)} · ${x.sender || "-"} ${x.amount == null ? "" : won(x.amount)}`;
+  $("dcTitle2").value = x.sender || "";
+  $("dcBook").classList.add("hidden");
+  $("dcSheet").classList.remove("hidden");
 }
+/* 미정 입금 처리 방법 고르기: 회비 / 게스트 명단 연결 / 게스트 새로 추가 / 통장관리 내역 */
+const DC = { dep: null };
+$("dcSheet").addEventListener("click", async e => {
+  if (e.target.id === "dcSheet" || e.target.id === "dcClose") return $("dcSheet").classList.add("hidden");
+  const b = e.target.closest("[data-dc]"); if (!b) return;
+  const x = DC.dep, k = b.dataset.dc;
+  if (k === "book") { $("dcBook").classList.remove("hidden"); $("dcTitle2").focus(); return; }
+  $("dcSheet").classList.add("hidden");
+  if (k === "fee") openFee(x); else if (k === "link") openLink(x); else if (k === "add") openManual(x);
+});
+$("dcBookSave").addEventListener("click", async () => {
+  try {
+    await api("/api/admin/deposits/book", { deposit_id: DC.dep.id, title: $("dcTitle2").value });
+    $("dcSheet").classList.add("hidden"); toast("통장관리 수입 내역으로 넣었어요");
+    loadDeposits(); if (!$("sSheet").classList.contains("hidden")) runSearch();
+  } catch (e) { adminFail(e); }
+});
 /* 입금 검색: 날짜 상관없이 입금자 이름으로 (최근 것부터) */
 let ssTimer, SS = {};
 $("dSearchBtn").addEventListener("click", () => {
@@ -2334,7 +2387,7 @@ async function runSearch(){
     const sum = r.deposits.reduce((s, x) => s + (x.amount || 0), 0);
     $("ssSum").textContent = r.deposits.length ? `${r.deposits.length}건 · 합계 ${won(sum)}${r.more ? " · 최근 200건까지 보여요" : ""}` : `'${q}' 이름의 입금이 없어요`;
     $("ssList").innerHTML = r.deposits.map(x => {
-      const done = x.guest_id || x.fee_note;
+      const done = x.guest_id || x.fee_note || x.book_title;
       return `<li class="item dep${done ? "" : " can"}" ${done ? "" : `data-sdep="${x.id}"`}>
         <span class="time num"><b>${shortDate(x.received_at.slice(0, 10)).replace(/ \(.\)/, "")}</b><span>${x.received_at.slice(2, 4)}년 ${x.received_at.slice(11, 16)}</span></span>
         <span class="who"><b>${esc(x.sender || "-")}</b>${depTag(x)}${linkBtn(x)}</span>
@@ -2370,7 +2423,7 @@ async function loadDeposits(){
       const when = day === r.today ? "오늘" : shortDate(day);
       const tag = depTag(x);
       DEPS[x.id] = x;
-      const done = x.guest_id || x.fee_note;
+      const done = x.guest_id || x.fee_note || x.book_title;
       // 회비로 처리된 줄도 누를 수 있음 → 처리 취소하고 다시 나누기
       return `<li class="item dep${done ? "" : " can"}" ${x.guest_id ? "" : `data-dep="${x.id}"`}>
         <span class="time num"><b>${hm}</b><span>${when}</span></span>
@@ -2395,7 +2448,7 @@ $("dList").addEventListener("click", async e => {
   if (!b.classList.contains("arm")) { b.classList.add("arm"); b.textContent = dx?.fee_note ? "회비도 삭제" : "삭제"; setTimeout(() => { b.classList.remove("arm"); b.textContent = "✕"; }, 2500); return; }
   try {
     const r = await api("/api/admin/deposits/delete", { id: +b.dataset.ddel });
-    toast(r.fees ? `알림과 회비 기록(${dx?.fee_note || r.fees + "개월"})을 삭제했어요` : "알림을 삭제했어요"); loadDeposits();
+    toast(r.fees ? `알림과 회비 기록(${dx?.fee_note || r.fees + "개월"})을 삭제했어요 · 통장 잔액에서도 뺐어요` : "알림을 삭제했어요 · 통장 잔액에서도 뺐어요"); loadDeposits();
     if (r.fees && typeof loadClub === "function") loadClub();
   }
   catch (err) { adminFail(err); }

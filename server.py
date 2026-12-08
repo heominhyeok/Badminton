@@ -295,32 +295,17 @@ button{margin-top:10px;width:100%;border:0;border-radius:12px;padding:15px;backg
 
 
 # ── 주소 이사 (2026-12-08) ─────────────────────────────
-# 옛 주소(OLD_HOST)에서 슈퍼 관리자가 '백업 받기'를 누르면 그때부터 옛 서버는 새 주소 안내만 함.
+# 옛날 주소(OLD_HOST)로 들어오면 새 주소로 바로 넘김 (데이터는 2026-12-08 백업으로 옮김).
 # 입금 알림(/api/hook/)은 새 서버로 그대로 전달. 관리자가 옛 서버를 다시 봐야 하면 /?stay 로 들어옴.
 OLD_HOST = os.environ.get('OLD_HOST') or 'badminton-production-6ec38252.up.railway.app'
 NEW_URL = os.environ.get('NEW_URL') or 'https://badminton-production-8cf8da51.up.railway.app'
-MOVED_PAGE = '''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#FFE300"><title>주소가 바뀌었어요</title>
-<style>body{font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;background:#fff;color:#1E1E1E;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}
-main{width:min(340px,88vw);text-align:center}.i{font-size:44px}h1{font-size:22px;margin:10px 0 8px}p{color:#6E6E73;font-size:15px;line-height:1.55;margin:0 0 18px}
-a.b{display:block;border-radius:14px;padding:16px;background:#FFE300;color:#1E1E1E;font-size:17px;font-weight:800;text-decoration:none}
-.u{margin-top:14px;font-size:12px;color:#8E8E93;word-break:break-all}.h{margin-top:18px;font-size:13px;color:#8E8E93;line-height:1.5}</style></head>
-<body><main><div class="i">🏸</div><h1>주소가 바뀌었어요</h1>
-<p>상도초 게스트 신청이 새 주소로 옮겼어요.<br>아래 버튼을 눌러 들어가 주세요.</p>
-<a class="b" href="NEW_URL/">새 주소로 가기</a><div class="u">NEW_URL</div>
-<p class="h">홈 화면에 추가해서 쓰셨다면<br>새 주소에서 다시 '홈 화면에 추가'해 주세요.</p></main></body></html>'''.replace('NEW_URL', NEW_URL)
-
-
 def is_old_host(h):
     return (h.headers.get('Host') or '').split(':')[0] == OLD_HOST
 
 
 def moved(h):
-    """옛 주소이고 이사를 마쳤으면 True (관리자가 /?stay 로 들어온 경우는 제외)"""
-    if not is_old_host(h) or h.cookie('stay_old') == '1':
-        return False
-    with db() as con:
-        return bool(con.execute("SELECT 1 FROM setting WHERE key='moved_at'").fetchone())
+    """옛날 주소로 들어왔으면 True → 새 주소로 넘김 (관리자가 /?stay 로 들어온 경우는 제외)"""
+    return is_old_host(h) and h.cookie('stay_old') != '1'
 
 
 class ApiError(Exception):
@@ -371,7 +356,7 @@ class H(SimpleHTTPRequestHandler):
             self.send_header('Location', '/')
             self.end_headers()
             return True
-        if not moved(self):
+        if self.path.split('?')[0] == '/sw.js' or not moved(self):   # 서비스 워커는 옛 주소에서 계속 받아야 업데이트됨
             return False
         if self.path.startswith('/api/hook/'):           # 입금 알림은 새 서버로 그대로 전달
             import urllib.request, urllib.error
@@ -392,18 +377,11 @@ class H(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return True
-        if self.path.startswith('/api/'):
-            self.json({'error': f'주소가 바뀌었어요. 새 주소로 들어와 주세요: {NEW_URL}', 'moved_to': NEW_URL}, 410)
-            return True
-        if self.path.split('?')[0] in ('/sw.js', '/manifest.webmanifest', '/manifest.json') or '.' in self.path.split('?')[0].rsplit('/', 1)[-1]:
-            return False                                 # 아이콘·서비스워커 등은 그대로 (설치된 앱이 안내 화면을 받도록)
-        body = MOVED_PAGE.encode('utf-8')
-        self.send_response(200)
-        self.send_header('Content-Type', 'text/html; charset=utf-8')
-        self.send_header('Content-Length', str(len(body)))
+        self.send_response(302 if self.command == 'GET' else 307)      # 307: POST 도 그대로 새 서버로
+        self.send_header('Location', NEW_URL + self.path)
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', '0')
         self.end_headers()
-        self.wfile.write(body)
         return True
 
     def gate(self):
@@ -521,7 +499,7 @@ class H(SimpleHTTPRequestHandler):
 # ── 게스트 API ─────────────────────────────────────
 def public_info(h, q, d):
     s = settings()
-    h.json({'settings': {k: s[k] for k in PUBLIC_KEYS}, 'counts': counts(s['meet_date']), 'closed': s['closed'], 'ver': APP_VER})
+    h.json({'settings': {k: s[k] for k in PUBLIC_KEYS}, 'counts': counts(s['meet_date']), 'closed': s['closed'], 'ver': APP_VER, 'restored': bool(s.get('restored_at'))})
 
 
 def mask_name(n):
@@ -952,11 +930,12 @@ def admin_deposits(h, q, d):
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date): raise ApiError('날짜 형식이 맞지 않아요')
     with db() as con:
         total = con.execute('SELECT COUNT(*) FROM deposit WHERE substr(received_at,1,10)=?', (date,)).fetchone()[0]
-        matched = con.execute('SELECT COUNT(*) FROM deposit WHERE substr(received_at,1,10)=? AND (guest_id IS NOT NULL OR fee_note IS NOT NULL)', (date,)).fetchone()[0]
+        matched = con.execute('SELECT COUNT(*) FROM deposit WHERE substr(received_at,1,10)=? AND (guest_id IS NOT NULL OR fee_note IS NOT NULL OR id IN (SELECT dep_id FROM ledger WHERE dep_id IS NOT NULL))', (date,)).fetchone()[0]
         pages = max(1, -(-total // size)); page = min(page, pages)
         rows = [dict(r) for r in con.execute(
             '''SELECT d.id, d.received_at, d.sender, d.amount, d.guest_id, d.fee_note, d.linked, g.name guest_name, g.gtype guest_gtype, g.status guest_status, g.token LIKE 'manual-%' guest_manual,
-                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names
+                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names,
+                      (SELECT b.title FROM ledger b WHERE b.dep_id=d.id LIMIT 1) book_title
                FROM deposit d LEFT JOIN guest g ON g.id=d.guest_id WHERE substr(d.received_at,1,10)=?
                ORDER BY d.id DESC LIMIT ? OFFSET ?''',
             (date, size, (page - 1) * size))]
@@ -1004,21 +983,41 @@ def admin_deposit_search(h, q, d):
         rows = [dict(r) for r in con.execute(
             '''SELECT d.id, d.received_at, d.sender, d.amount, d.guest_id, d.fee_note, d.linked, g.name guest_name, g.gtype guest_gtype, g.status guest_status,
                       g.token LIKE 'manual-%' guest_manual,
-                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names
+                      g.by_member, CASE WHEN d.grp IS NOT NULL THEN (SELECT GROUP_CONCAT(x.name, ' · ') FROM guest x WHERE x.grp=d.grp) END grp_names,
+                      (SELECT b.title FROM ledger b WHERE b.dep_id=d.id LIMIT 1) book_title
                FROM deposit d LEFT JOIN guest g ON g.id=d.guest_id
                WHERE REPLACE(d.sender,' ','') LIKE ? OR REPLACE(COALESCE(d.fee_note,''),' ','') LIKE ? OR REPLACE(COALESCE(g.name,''),' ','') LIKE ?
                ORDER BY d.id DESC LIMIT 201''', (like, like, like))]
     h.json({'deposits': rows[:200], 'more': len(rows) > 200, 'club_fee': club_fee()})
 
 
+def admin_deposit_book(h, q, d):
+    """미정 입금을 통장관리 수입 내역으로 (돈은 이미 입금 알림으로 잔액에 잡혀 있어 in_bal=0 — 두 번 안 셈)"""
+    title = clean(d.get('title'), 40)
+    if not title: raise ApiError('항목을 적어주세요')
+    with LOCK, db() as con:
+        x = con.execute('SELECT * FROM deposit WHERE id=?', (d.get('deposit_id'),)).fetchone()
+        if not x: raise ApiError('입금 알림을 찾을 수 없어요', 404)
+        if x['amount'] is None: raise ApiError('금액이 없는 알림이에요')
+        if x['guest_id'] or x['fee_note'] or con.execute('SELECT 1 FROM ledger WHERE dep_id=?', (x['id'],)).fetchone():
+            raise ApiError('이미 처리된 입금이에요')
+        con.execute("INSERT INTO ledger(date, kind, title, amount, src, at, created_at, in_bal, dep_id) VALUES (?,'수입',?,?,'manual',?,?,0,?)",
+                    (x['received_at'][:10], title, x['amount'], x['received_at'], now(), x['id']))
+    h.json({'ok': True})
+
+
 def admin_deposit_delete(h, q, d):
-    """입금 알림 기록 한 줄 삭제 (슈퍼 관리자만). 게스트 신청 상태는 그대로,
+    """입금 알림 기록 한 줄 삭제 (슈퍼 관리자만). 게스트 신청 상태는 그대로, 통장 잔액에서는 빠짐,
     이 알림으로 처리된 회비(fee.deposit_id)는 같이 지움 — 잘못 온 알림이면 회비 현황에서도 빠지게"""
     dep_id = d.get('id')
     with LOCK, db() as con:
         mids = [r[0] for r in con.execute("SELECT DISTINCT member_id FROM fee WHERE deposit_id=? AND kind='납부'", (dep_id,))]
         fees = con.execute("DELETE FROM fee WHERE deposit_id=? AND kind='납부'", (dep_id,)).rowcount
+        x = con.execute('SELECT received_at FROM deposit WHERE id=?', (dep_id,)).fetchone()
         con.execute('DELETE FROM deposit WHERE id=?', (dep_id,))
+        con.execute('DELETE FROM ledger WHERE dep_id=?', (dep_id,))        # 이 입금으로 넣은 통장관리 수입도
+        if x:   # 통장 잔액에서도 빠지게: 그 달 이후 자동 확정 잔액은 지우고 다시 계산 (관리자가 고친 달은 그대로)
+            con.execute('DELETE FROM month_close WHERE auto=1 AND ym>=?', (x['received_at'][:7],))
         if mids: sync_since(con, mids)
     h.json({'ok': True, 'fees': fees})
 
@@ -1897,9 +1896,6 @@ def admin_backup(h, q, d):
     h.send_header('Cache-Control', 'no-store')
     h.end_headers()
     h.wfile.write(data)
-    if is_old_host(h):      # 옛 주소에서 백업을 받으면 이때부터 옛 서버는 새 주소 안내만 (새 신청이 옛 서버에 쌓이지 않게)
-        with LOCK, db() as con:
-            con.execute("INSERT INTO setting(key,value) VALUES ('moved_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now(),))
 
 
 def admin_backup_restore(h, q, d):
@@ -1939,6 +1935,8 @@ def admin_backup_restore(h, q, d):
                     with open(os.path.join(DATA, f), 'wb') as out:
                         out.write(z.read(f))
             init_db()
+            with db() as con:
+                con.execute("INSERT INTO setting(key,value) VALUES ('restored_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now(),))
             SESSIONS.clear()
     finally:
         if os.path.exists(tmp): os.remove(tmp)
@@ -1973,6 +1971,7 @@ ROUTES = {
     ('POST', '/api/admin/users/add'): users_add,
     ('POST', '/api/admin/deposits/delete'): admin_deposit_delete,
     ('GET', '/api/admin/deposits/search'): admin_deposit_search,
+    ('POST', '/api/admin/deposits/book'): admin_deposit_book,
     ('GET', '/api/admin/deposits/link_guests'): admin_link_guests,
     ('POST', '/api/admin/deposits/link'): admin_deposit_link,
     ('GET', '/api/admin/push/key'): push_key,

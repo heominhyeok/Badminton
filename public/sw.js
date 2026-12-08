@@ -9,8 +9,9 @@ self.addEventListener('activate', e => e.waitUntil(self.clients.claim().then(() 
 })));
 self.addEventListener('fetch', e => {
   if (e.request.mode !== 'navigate') return;
-  e.respondWith(fetch(e.request.url, { cache: 'no-store', credentials: 'same-origin' })
-    .then(r => r.redirected ? Response.redirect(r.url, 302) : r).catch(() => new Response(
+  // redirect:'manual' — 서버가 다른 주소로 넘기면(옛날 주소 → 새 주소, 2026-12-08) 브라우저가 그대로 따라가게
+  e.respondWith(fetch(e.request.url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual' })
+    .catch(() => new Response(
     '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<body style="font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0;color:#1E1E1E">' +
     '<div style="text-align:center"><p style="font-size:17px;font-weight:700">인터넷에 연결되지 않았어요</p>' +
