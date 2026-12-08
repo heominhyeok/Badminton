@@ -915,57 +915,62 @@ def hook_deposit(h, q, d):
     if not secrets.compare_digest(str(q.get('k') or d.get('k') or ''), hook_key()):
         hook_log(f'키 틀림 | {raw[:200]}')
         raise ApiError('키가 맞지 않아요', 403)
+    h.json(process_hook(raw))
+
+
+def process_hook(raw, at=None):
+    """입금·출금·이자 알림 한 건 처리. at: 다시 처리할 때 원래 받은 시각"""
     sender, amount, balance, acct = parse_deposit(raw)
     # 입금은 '모임통장' 알림만 봄 (예: 제목 '모임통장 입금 25,000원' 본문 '홍길동 → 모임통장(9473)')
     # 개인 통장 입금('입금 100,000원 홍길동 → 입출금통장(8322)')은 무시. 출금도 아래에서 모임통장 것만 (사용자 결정 2026-12-01)
     if sender is not None and '모임통장' not in raw:
         hook_log(f'무시(모임통장 아님 {acct}) | {raw[:200]}')
-        return h.json({'ok': True, 'result': '모임통장 입금이 아니라서 무시했어요'})
+        return ({'ok': True, 'result': '모임통장 입금이 아니라서 무시했어요'})
     if sender is None:
         bi = parse_bank_income(raw)
         if bi and '모임통장' not in raw:     # 이자·캐시백도 모임통장 것만 (사용자 결정 2026-12-01)
             hook_log(f'무시(모임통장 이자 아님) | {raw[:200]}')
-            return h.json({'ok': True, 'result': '모임통장 이자가 아니라서 무시했어요'})
+            return ({'ok': True, 'result': '모임통장 이자가 아니라서 무시했어요'})
         if bi:
             sender, amount, balance, acct = bi[0], bi[1], None, None
     if sender is not None and bank_income_title(sender) and amount:
-        t = now()
+        t = (at or now())
         with LOCK, db() as con:
             cur = con.execute('INSERT INTO deposit(received_at, raw, sender, amount) VALUES (?,?,?,?)', (t, raw[:500], sender, amount))
             con.execute("INSERT INTO ledger(date, kind, title, amount, src, at, raw, created_at, dep_id) VALUES (?,'수입',?,?,'bank',?,?,?,?)",
                         (t[:10], bank_income_title(sender), amount, t, raw[:500], t, cur.lastrowid))
         hook_log(f'{bank_income_title(sender)} | 금액={amount} | {raw[:200]}')
-        return h.json({'ok': True, 'result': f'{bank_income_title(sender)} {amount:,}원을 수입으로 기록했어요'})
+        return ({'ok': True, 'result': f'{bank_income_title(sender)} {amount:,}원을 수입으로 기록했어요'})
     if sender is None:
         w = parse_withdraw(raw)
         if w and '모임통장' not in raw:      # 출금도 모임통장 것만 (개인 통장 출금은 무시, 사용자 결정 2026-12-01)
             hook_log(f'무시(모임통장 출금 아님) | {raw[:200]}')
-            return h.json({'ok': True, 'result': '모임통장 출금이 아니라서 무시했어요'})
+            return ({'ok': True, 'result': '모임통장 출금이 아니라서 무시했어요'})
         if w:
             with LOCK, db() as con:
-                t = now()
+                t = (at or now())
                 con.execute("INSERT INTO ledger(date, kind, title, amount, src, at, raw, created_at) VALUES (?,'지출',?,?,'bank',?,?,?)",
                             (t[:10], w[0], w[1], t, raw[:500], t))
             hook_log(f'출금 | 받는사람={w[0]} 금액={w[1]} | {raw[:200]}')
-            return h.json({'ok': True, 'result': f'출금 {w[1]:,}원을 기록했어요 (잔액 계산용)'})
+            return ({'ok': True, 'result': f'출금 {w[1]:,}원을 기록했어요 (잔액 계산용)'})
         hook_log(f'무시(입금 아님) | {raw[:200]}')
-        return h.json({'ok': True, 'result': '입금 알림이 아니라서 무시했어요'})
+        return ({'ok': True, 'result': '입금 알림이 아니라서 무시했어요'})
     with LOCK, db() as con:
         # 금액은 알림 제목('입금 3,000원')에서만 읽음. 제목이 없으면 기록만 하고 자동 확인하지 않음
         hook_log(f'수신 | 보낸사람={sender} 금액={amount} 잔액={balance} | {raw[:200]}')
         gids, grp = match_deposit(con, sender, amount)
         for x in gids:
-            con.execute("UPDATE guest SET status='신청완료', paid_at=? WHERE id=?", (now(), x))
+            con.execute("UPDATE guest SET status='신청완료', paid_at=? WHERE id=?", ((at or now()), x))
         gid = gids[0] if gids else None
         cur = con.execute('INSERT INTO deposit(received_at, raw, sender, amount, guest_id, grp) VALUES (?,?,?,?,?,?)',
-                          (now(), raw[:500], sender, amount, gid, grp))
+                          ((at or now()), raw[:500], sender, amount, gid, grp))
         # 게스트비로 안 맞고 회비 이상이면: 이름·금액으로 누구의 몇 월 회비인지 판단 (못 하면 '미정'으로 남김)
         note = None if gid else auto_fee(con, cur.lastrowid, sender, amount)
     if grp: notify_group(grp)
     elif gid: notify_paid(gid)
     if note: push_all('💰 회비 입금', note)
     hook_log(f"결과 | 게스트={gid} 회비={note or '-'}")
-    h.json({'ok': True, 'sender': sender, 'amount': amount, 'matched_guest_id': gid, 'matched_guest_ids': gids, 'fee': note,
+    return ({'ok': True, 'sender': sender, 'amount': amount, 'matched_guest_id': gid, 'matched_guest_ids': gids, 'fee': note,
             'result': f'자동으로 입금 확인했어요 (게스트 {len(gids)}명)' if grp else '자동으로 입금 확인했어요' if gid else f'회비로 처리했어요: {note}' if note else '맞는 신청이 없어서 기록만 했어요'})
 
 
@@ -2071,9 +2076,29 @@ def replay_skipped():
             hook_log(f'다시 처리 | {at} {sender} {amount} → 회비={note or "-"}')
 
 
+def replay_keyfail():
+    """새 주소로 옮긴 뒤(2026-12-08) 비밀키가 달라 거절된 입금 알림을 hook.log 에서 다시 처리 (한 번만)"""
+    path = os.path.join(DATA, 'hook.log')
+    with LOCK, db() as con:
+        if con.execute("SELECT 1 FROM setting WHERE key='keyfail_replayed'").fetchone(): return
+        con.execute("INSERT INTO setting(key,value) VALUES ('keyfail_replayed','1')")
+    if not os.path.exists(path): return
+    lines = [l for l in open(path, encoding='utf-8') if ' 키 틀림 | ' in l and l[:10] >= '2026-12-08']
+    for line in lines:
+        at, raw = line[:19], line.split(' | ', 1)[1].strip()
+        with db() as con:
+            if con.execute('SELECT 1 FROM deposit WHERE raw=? AND received_at=? UNION SELECT 1 FROM ledger WHERE raw=? AND at=?', (raw, at, raw, at)).fetchone(): continue
+        try:
+            r = process_hook(raw, at)
+            hook_log(f'다시 처리(키 틀림) | {at} → {r.get("result")}')
+        except Exception as e:  # noqa
+            hook_log(f'다시 처리 실패 | {at} {e}')
+
+
 if __name__ == '__main__':
     init_db()
     replay_skipped()
+    replay_keyfail()
     admin_conf()
     hook_key()
     srv = ThreadingHTTPServer((HOST, PORT), H)
