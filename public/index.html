@@ -1187,6 +1187,19 @@
   </div>
 </div>
 
+<!-- 입금완료 게스트 지우기: 삭제만 / 환불 -->
+<div class="sheet-bg hidden" id="gdSheet">
+  <div class="sheet field" role="dialog" aria-modal="true" aria-labelledby="gdTitle">
+    <h3 id="gdTitle">게스트를 어떻게 지울까요?</h3>
+    <p class="sheet-sub" id="gdSub"></p>
+    <div class="dc-list">
+      <button type="button" data-gd="del"><b>삭제</b><span>명단에서만 빼요 · 받은 돈은 통장에 그대로</span></button>
+      <button type="button" data-gd="refund"><b>환불</b><span id="gdRefundSub">돌려준 게스트비를 통장 잔액에서 빼요</span></button>
+    </div>
+    <button class="sheet-close" type="button" id="gdClose">닫기</button>
+  </div>
+</div>
+
 <!-- 미정 입금: 처리 방법 고르기 -->
 <div class="sheet-bg hidden" id="dcSheet">
   <div class="sheet field" role="dialog" aria-modal="true" aria-labelledby="dcTitle">
@@ -1760,7 +1773,7 @@ async function loadGuests(){
     $("lSum").textContent = won(r.paid_sum);
     $("gPage").textContent = `${r.page} / ${r.pages}`;
     $("gPrev").disabled = r.page <= 1; $("gNext").disabled = r.page >= r.pages;
-    const ul = $("gList");
+    const ul = $("gList"); L.guests = r.guests;
     if (!r.guests.length) {
       ul.innerHTML = `<li class="empty"><div><b>${L.filter ? "해당하는 게스트가 없어요" : "아직 신청한 게스트가 없어요"}</b>신청이 들어오면 여기에 바로 보여요</div></li>`;
       return;
@@ -1792,10 +1805,27 @@ $("gList").addEventListener("click", async e => {
       await api("/api/admin/mark", { id: +b.dataset.undo, paid: false }); toast("입금대기로 되돌렸어요");
     }
     else if (b.dataset.del) {
+      const g = (L.guests || []).find(x => x.id === +b.dataset.del);
+      if (g && g.status === "신청완료" && g.fee) {      // 입금완료 게스트: 삭제만 할지 환불할지 고르기
+        GD.g = g;
+        $("gdSub").textContent = `${g.name}${g.pay_name !== g.name ? ` (입금자명 ${g.pay_name})` : ""} · 게스트비 ${won(g.fee)}`;
+        $("gdRefundSub").textContent = `돌려준 ${won(g.fee)}을 통장 잔액에서 빼요`;
+        $("gdSheet").classList.remove("hidden"); return;
+      }
       if (!b.classList.contains("arm")) { b.classList.add("arm"); b.textContent = "삭제"; setTimeout(() => { b.classList.remove("arm"); b.textContent = "✕"; }, 2500); return; }
       await api("/api/admin/delete", { id: +b.dataset.del }); toast("삭제했어요");
     }
     loadGuests();
+  } catch (err) { adminFail(err); }
+});
+/* 입금완료 게스트 지우기: 삭제만 / 환불(게스트비를 통장 잔액에서 뺌) */
+const GD = { g: null };
+$("gdSheet").addEventListener("click", async e => {
+  if (e.target.id === "gdSheet" || e.target.id === "gdClose") return $("gdSheet").classList.add("hidden");
+  const b = e.target.closest("[data-gd]"); if (!b || !GD.g) return;
+  try {
+    const r = await api("/api/admin/delete", { id: GD.g.id, refund: b.dataset.gd === "refund" });
+    $("gdSheet").classList.add("hidden"); toast(r.msg || "삭제했어요"); loadGuests();
   } catch (err) { adminFail(err); }
 });
 $("dPrev").addEventListener("click", () => { L.date = addDays(L.date, -1); L.page = 1; loadGuests(); });

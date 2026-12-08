@@ -949,6 +949,14 @@ def process_hook(raw, at=None):
         if w:
             with LOCK, db() as con:
                 t = (at or now())
+                # 앱에서 먼저 '환불'을 누른 줄이 있으면 새로 넣지 않고 그 줄을 은행 출금으로 바꿈 (두 번 안 빠지게)
+                since = (datetime.strptime(t, '%Y-%m-%d %H:%M:%S') - timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+                rf = [r for r in con.execute("SELECT id, raw FROM ledger WHERE kind='지출' AND src='manual' AND raw LIKE 'refund:%' AND amount=? AND created_at>=? ORDER BY id",
+                                            (w[1], since)) if name_hit(w[0], refund_names(r['raw']))]
+                if rf:
+                    con.execute("UPDATE ledger SET src='bank', at=?, raw=? WHERE id=?", (t, raw[:500], rf[0]['id']))
+                    hook_log(f'출금(환불과 합침) | 받는사람={w[0]} 금액={w[1]} | {raw[:200]}')
+                    return ({'ok': True, 'result': f'출금 {w[1]:,}원을 게스트 환불로 기록했어요'})
                 con.execute("INSERT INTO ledger(date, kind, title, amount, src, at, raw, created_at) VALUES (?,'지출',?,?,'bank',?,?,?)",
                             (t[:10], w[0], w[1], t, raw[:500], t))
             hook_log(f'출금 | 받는사람={w[0]} 금액={w[1]} | {raw[:200]}')
@@ -1386,10 +1394,40 @@ def admin_mark(h, q, d):
     h.json({'ok': True})
 
 
+def refund_names(raw):
+    """환불 줄 raw('refund:이름|입금자명') → 받는 사람 후보 이름들"""
+    return [x for x in str(raw or '')[7:].split('|') if x] if str(raw or '').startswith('refund:') else []
+
+
+def name_hit(who, names):
+    who = re.sub(r'\s', '', who or '')
+    return any(n and (n in who or who in n) for n in (re.sub(r'\s', '', x) for x in names)) if who else False
+
+
 def admin_delete(h, q, d):
-    with db() as con:
-        con.execute('DELETE FROM guest WHERE id=?', (d.get('id'),))
-    h.json({'ok': True})
+    """게스트 삭제. refund=True 면 환불: 게스트비만큼 통장관리 지출 '게스트 환불 · 이름' 으로 넣어 잔액에서 뺌 (사용자 결정 2026-12-08)
+    은행 출금 알림과 두 번 빠지지 않게: 최근 7일 안에 같은 금액·받는 사람 이름이 맞는 출금 알림이 있으면 그 줄을 환불로 바꿈
+    (환불을 먼저 누르고 출금 알림이 나중에 오면 process_hook 에서 이 환불 줄에 합침)"""
+    with LOCK, db() as con:
+        g = con.execute('SELECT * FROM guest WHERE id=?', (d.get('id'),)).fetchone()
+        if not g: raise ApiError('이미 지워진 게스트예요')
+        msg = '삭제했어요'
+        if d.get('refund'):
+            if g['status'] != '신청완료' or not g['fee']: raise ApiError('입금완료된 게스트만 환불할 수 있어요')
+            t, title = now(), f"게스트 환불 · {g['name']}"
+            names = [g['name'], g['pay_name']]
+            since = (datetime.strptime(t, '%Y-%m-%d %H:%M:%S') - timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+            bank = [r for r in con.execute("SELECT id, title FROM ledger WHERE kind='지출' AND src='bank' AND amount=? AND COALESCE(at, created_at)>=? AND title NOT LIKE '게스트 환불 · %' ORDER BY id DESC",
+                                          (g['fee'], since)) if name_hit(r['title'], names)]
+            if bank:
+                con.execute('UPDATE ledger SET title=? WHERE id=?', (title, bank[0]['id']))
+                msg = f"환불했어요 · 출금 알림({g['fee']:,}원)을 환불로 바꿨어요"
+            else:
+                con.execute("INSERT INTO ledger(date, kind, title, amount, src, at, raw, created_at, in_bal) VALUES (?,'지출',?,?,'manual',?,?,?,1)",
+                            (t[:10], title, g['fee'], t, 'refund:' + '|'.join(names), t))
+                msg = f"환불했어요 · 통장 잔액에서 {g['fee']:,}원 뺐어요"
+        con.execute('DELETE FROM guest WHERE id=?', (g['id'],))
+    h.json({'ok': True, 'msg': msg})
 
 
 PAID_SQL = "COALESCE(paid_on, ym || '-01')"   # 회비를 낸 날 (날짜 없는 예전 기록은 그 회비 달 1일)
