@@ -2781,8 +2781,8 @@ async function pushTest(){
     const reg = await navigator.serviceWorker.ready;
     const sub = await reg.pushManager.getSubscription();
     if (!sub) { toast("이 폰은 알림이 꺼져 있어요"); return; }
-    await api("/api/admin/push/test", { endpoint: sub.endpoint });
-    toast("시험 알림을 보냈어요. 몇 초 안에 와야 해요");
+    const r = await api("/api/admin/push/test", { endpoint: sub.endpoint });   // 등록된 관리자 폰 전부에 보냄
+    toast(`시험 알림을 ${r.sent}대에 보냈어요` + (r.failed?.length ? ` · 못 보냄 ${r.failed.length}대 (${r.failed.join(", ")})` : ""));
   } catch (e) {
     if (e.status === 410) {   // 이 폰 등록이 만료됨 → 지우고 새로 등록
       try {

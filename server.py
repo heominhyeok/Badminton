@@ -1205,15 +1205,24 @@ def push_unsubscribe(h, q, d):
 
 
 def push_test(h, q, d):
-    """설정 › 알림 '시험 알림 보내기': 이 폰에만 바로 보내고 결과를 알려줌"""
+    """설정 › 알림 '시험 알림 보내기': 등록된 관리자 폰 전부에 바로 보내고 결과를 알려줌 (사용자 결정 2026-12-09)
+    누른 폰의 등록이 끊겨 있으면 410 → 화면이 새로 등록함"""
     if not PUSH_OK: raise ApiError('서버에 알림 기능이 아직 설치되지 않았어요', 503)
+    me_ep = str(d.get('endpoint') or '')
     with db() as con:
-        s = con.execute('SELECT * FROM push_sub WHERE endpoint=?', (str(d.get('endpoint') or ''),)).fetchone()
-    if not s: raise ApiError('서버에 이 폰이 등록돼 있지 않아요. 알림 받기를 다시 눌러주세요', 404)
-    ok, why = push_send(dict(s), '🔔 시험 알림', f'{now()[11:16]} 알림이 잘 와요')
-    if why == 410: raise ApiError('이 폰의 알림 등록이 끊겨 있었어요', 410)   # 화면이 새로 등록함
-    if not ok: raise ApiError(why, 502)
-    h.json({'ok': True})
+        subs = [dict(r) for r in con.execute('SELECT * FROM push_sub ORDER BY admin_id, created_at')]
+    if not any(x['endpoint'] == me_ep for x in subs):
+        raise ApiError('서버에 이 폰이 등록돼 있지 않아요. 알림 받기를 다시 눌러주세요', 404)
+    who = h.session()['id']
+    key, sent, failed, me_gone = vapid(), 0, [], False
+    for x in subs:
+        ok, why = push_send(x, '🔔 시험 알림', f'{now()[11:16]} {who}님이 보낸 시험 알림이에요', key)
+        if ok: sent += 1
+        else:
+            failed.append(push_tag(x))
+            if why == 410 and x['endpoint'] == me_ep: me_gone = True
+    if me_gone: raise ApiError('이 폰의 알림 등록이 끊겨 있었어요', 410)   # 화면이 새로 등록함
+    h.json({'ok': True, 'sent': sent, 'failed': failed})
 
 
 def push_log_view(h, q, d):
