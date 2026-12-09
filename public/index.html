@@ -478,6 +478,8 @@
   .push-log li b{font-weight:700;margin-right:2px}
   .push-log .pl-sub{font-weight:700}
   .push-log .pl-bad{color:#d33}
+  .push-log .pl-me{display:inline-block;font-size:11px;font-weight:700;padding:1px 6px;border-radius:999px;margin-left:4px;color:var(--green);background:var(--green-soft)}
+  .push-log .pl-at{color:var(--sub)}
   .pager{display:flex;align-items:center;justify-content:center;gap:14px;padding:8px 0 calc(10px + env(safe-area-inset-bottom));flex:none}
   .pager button{width:34px;height:34px;border:0;border-radius:10px;background:var(--field);font-size:16px}
   .pager button:disabled{opacity:.35;cursor:default}
@@ -2759,7 +2761,13 @@ async function pushLogLoad(){
   const ul = $("pushLog");
   try {
     const r = await api("/api/admin/push/log");
-    ul.innerHTML = `<li class="pl-sub">알림 받는 폰 ${r.subs}대</li>` + (r.lines.length ? r.lines.map(l => {
+    let mine = "";
+    try { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); mine = s ? s.endpoint : ""; } catch {}
+    const md = s => `${+s.slice(5,7)}/${+s.slice(8,10)} ${s.slice(11,16)}`;
+    // 등록마다 한 줄: 아이디(폰 종류 ·끝 4자리) · 마지막 확인 시각 (앱을 열면 갱신) · 이 폰이면 표시
+    ul.innerHTML = `<li class="pl-sub">알림 받는 폰 ${r.subs}대</li>` + (r.list || []).map(x =>
+      `<li>${esc(x.tag)}${mine && mine.endsWith(x.tail) ? `<span class="pl-me">이 폰</span>` : ""} <span class="pl-at">· 마지막 확인 ${md(x.at)}</span></li>`).join("")
+      + `<li class="pl-sub">최근 보낸 알림</li>` + (r.lines.length ? r.lines.map(l => {
       const m = l.match(/^\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2})(?::\d{2})? (\S+)(.*)$/);
       if (!m) return `<li>${esc(l)}</li>`;
       const kind = m[4], bad = kind.startsWith("실패") || kind.startsWith("안");

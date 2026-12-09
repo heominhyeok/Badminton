@@ -1113,6 +1113,15 @@ def push_log(msg):
         f.write(f'{now()} {msg}\n')
 
 
+def push_kind(ep):
+    return '아이폰' if 'push.apple.com' in ep else '안드로이드' if 'googleapis.com' in ep else '기타'
+
+
+def push_tag(s):
+    """알림 기록·등록 목록에서 같은 아이디의 등록을 구분하는 이름: sangdo(아이폰 ·OPw)"""
+    return f"{s['admin_id']}({push_kind(s['endpoint'])} ·{s['endpoint'][-4:]})"
+
+
 def push_send(s, title, body, key=None):
     """폰 하나에 알림 보내기 → (성공 여부, 실패 이유). 보냄/실패를 push.log 에 남김.
     Urgency: high — 안드로이드가 화면 꺼진 절전(Doze) 상태에서도 바로 띄우게 (보통이면 모았다가 늦게 보여줌)"""
@@ -1123,17 +1132,17 @@ def push_send(s, title, body, key=None):
     try:
         webpush(info, json.dumps({'title': title, 'body': body}), vapid_private_key=key or vapid(),
                 vapid_claims={'sub': claims_sub}, ttl=86400, headers={'Urgency': 'high'})
-        push_log(f"보냄 {s['admin_id']} | {title} {body}")
+        push_log(f"보냄 {push_tag(s)} | {title} {body}")
         return True, ''
     except WebPushException as e:
         code = getattr(e.response, 'status_code', None)
-        push_log(f"실패 {s['admin_id']} {code} | {title} {body} | {' '.join(str(e).split())[:150]}")
+        push_log(f"실패 {push_tag(s)} {code} | {title} {body} | {' '.join(str(e).split())[:150]}")
         if code in (404, 410):      # 폰에서 알림을 끊었거나 앱을 지운 경우
             with db() as con: con.execute('DELETE FROM push_sub WHERE endpoint=?', (s['endpoint'],))
             return False, 410
         return False, f'보내기 실패 ({code})'
     except Exception as e:
-        push_log(f"실패 {s['admin_id']} | {title} {body} | {' '.join(str(e).split())[:150]}")
+        push_log(f"실패 {push_tag(s)} | {title} {body} | {' '.join(str(e).split())[:150]}")
         return False, f'보내기 실패 ({str(e)[:60]})'
 
 
@@ -1215,8 +1224,10 @@ def push_log_view(h, q, d):
         with open(path, encoding='utf-8') as f:
             lines = [x.rstrip('\n') for x in f.readlines()[-10:]]
     with db() as con:
-        n = con.execute('SELECT COUNT(*) FROM push_sub').fetchone()[0]
-    h.json({'lines': lines[::-1], 'subs': n})
+        rows = [dict(r) for r in con.execute('SELECT admin_id, endpoint, created_at FROM push_sub ORDER BY admin_id, created_at')]
+    # 등록 목록: 아이디 · 폰 종류 · 마지막 확인(앱을 열 때마다 다시 등록하며 갱신) — 주소 전체는 안 보냄
+    subs = [{'tag': push_tag(r), 'kind': push_kind(r['endpoint']), 'tail': r['endpoint'][-12:], 'at': r['created_at']} for r in rows]
+    h.json({'lines': lines[::-1], 'subs': len(subs), 'list': subs})
 
 
 # ── 관리자 API ─────────────────────────────────────
