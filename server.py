@@ -34,6 +34,7 @@ DEFAULT_SETTINGS = {
     'fee': '5000', 'max_guests': '10',
     'bank_name': '', 'account_no': '', 'holder': '', 'kakao_link': '',
     'club_fee': '25000',          # 클럽 월 회비 (입금 금액 ÷ 이 금액 = 개월 수)
+    'apply_until': '',            # 게스트 신청 마감 시각 HH:MM (이 시각부터 오늘 신청 마감, 비우면 없음)
 }
 SETTING_KEYS = list(DEFAULT_SETTINGS)
 PUBLIC_KEYS = [k for k in SETTING_KEYS if k != 'club_fee']   # 게스트 화면에 보내는 설정
@@ -537,9 +538,19 @@ class H(SimpleHTTPRequestHandler):
 
 
 # ── 게스트 API ─────────────────────────────────────
+def apply_late(s):
+    """설정 › 모임 '게스트 신청 마감 시간'이 지났으면 True (오늘 신청 마감, 사용자 결정 2026-12-09)"""
+    t = str(s.get('apply_until') or '')
+    return bool(re.fullmatch(r'\d{2}:\d{2}', t)) and now()[11:16] >= t
+
+
+def late_guard(s):
+    if apply_late(s): raise ApiError(f"오늘 게스트 신청 시간({s['apply_until']})이 마감됐어요. 내일 신청해주세요", 409)
+
+
 def public_info(h, q, d):
     s = settings()
-    h.json({'settings': {k: s[k] for k in PUBLIC_KEYS}, 'counts': counts(s['meet_date']), 'closed': s['closed'], 'ver': APP_VER, 'restored': bool(s.get('restored_at'))})
+    h.json({'settings': {k: s[k] for k in PUBLIC_KEYS}, 'counts': counts(s['meet_date']), 'closed': s['closed'], 'late': apply_late(s), 'ver': APP_VER, 'restored': bool(s.get('restored_at'))})
 
 
 def mask_name(n):
@@ -569,6 +580,13 @@ def apply(h, q, d):
     if gtype not in ('회원', '소모임', '당근', '기타'): raise ApiError('게스트 유형을 골라주세요')
     s = settings()
     if s['closed']: raise ApiError('오늘은 운동이 없어요. 운동하는 날에 신청해주세요')
+    late_guard(s)
+    by_member = None
+    if gtype == '회원':      # 상도초회원게스트: 어느 회원의 게스트인지 골라야 함 (사용자 결정 2026-12-09)
+        with db() as con:
+            m = con.execute("SELECT name FROM member WHERE id=? AND status<>'탈퇴'", (str(d.get('member_id') or ''),)).fetchone()
+        if not m: raise ApiError('어느 회원의 게스트인지 골라주세요')
+        by_member = m['name']
     if not s['account_no']: raise ApiError('아직 입금 계좌가 설정되지 않았어요. 총무에게 알려주세요')
     with LOCK, db() as con:
         # 같은 날 이름만 같아도 막음 (다른 브라우저로 다시 신청하는 것 방지, 사용자 결정 2026-11-18)
@@ -584,9 +602,9 @@ def apply(h, q, d):
         while con.execute('SELECT 1 FROM guest WHERE meet_date=? AND pay_name=?', (s['meet_date'], pay_name)).fetchone():
             n += 1
             pay_name = f'{name}{n}'
-        cur = con.execute('''INSERT INTO guest(meet_date,name,phone4,age,gender,level,gtype,pay_name,fee,token,created_at)
-                             VALUES (?,?,'',?,?,?,?,?,?,?,?)''',
-                          (s['meet_date'], name, age, gender, level, gtype, pay_name, int(s['fee']), token, now()))
+        cur = con.execute('''INSERT INTO guest(meet_date,name,phone4,age,gender,level,gtype,pay_name,fee,token,created_at,by_member)
+                             VALUES (?,?,'',?,?,?,?,?,?,?,?,?)''',
+                          (s['meet_date'], name, age, gender, level, gtype, pay_name, int(s['fee']), token, now(), by_member))
     h.json({'id': cur.lastrowid, 'token': token, 'pay_name': pay_name, 'meet_date': s['meet_date']})
 
 
@@ -623,6 +641,25 @@ def public_members(h, q, d):
     h.json({'names': [r['name'] for r in rows]})
 
 
+def pick_mask(name, word):
+    """회원 고르기 검색 결과: 입력한 글자와 맞는 부분만 보이고 나머지는 * (이름 전체를 쳤으면 그대로)"""
+    n = re.sub(r'\s', '', name)
+    i = n.find(word)
+    if i < 0: return '*' * len(n)
+    return ''.join(c if i <= k < i + len(word) else '*' for k, c in enumerate(n))
+
+
+def public_member_pick(h, q, d):
+    """게스트 신청 '상도초회원게스트' → 어느 회원의 게스트인지 실시간 검색 (탈퇴 제외, 최대 8명).
+    개인정보 때문에 입력한 글자 말고는 가려서 보냄 — 이름 전체를 맞게 쳐야 다 보임"""
+    word = re.sub(r'\s+', '', clean(q.get('q'), 10))
+    if not word: return h.json({'members': []})
+    with db() as con:
+        rows = con.execute("""SELECT id, name FROM member WHERE status<>'탈퇴' AND INSTR(REPLACE(name,' ',''), ?) > 0
+                              ORDER BY REPLACE(name,' ','')<>?, INSTR(REPLACE(name,' ',''), ?), name LIMIT 8""", (word, word, word)).fetchall()
+    h.json({'members': [{'id': r['id'], 'label': pick_mask(r['name'], word)} for r in rows]})
+
+
 def apply_group(h, q, d):
     """회원전용 게스트 신청: 회원 명단에 있는 회원이 게스트 여러 명을 한 번에 (회원 본인은 안 넣음).
     남은 자리만큼까지. 입금자명 = 회원 이름 하나, 금액 = 인원 × 게스트비 (사용자 결정 2026-12-03)"""
@@ -648,6 +685,7 @@ def apply_group(h, q, d):
         guests.append((name, age, gender, level, gtype))
     s = settings()
     if s['closed']: raise ApiError('오늘은 운동이 없어요. 운동하는 날에 신청해주세요')
+    late_guard(s)
     if not s['account_no']: raise ApiError('아직 입금 계좌가 설정되지 않았어요. 총무에게 알려주세요')
     with LOCK, db() as con:
         if not con.execute("SELECT 1 FROM member WHERE REPLACE(name,' ','')=? AND status<>'탈퇴'", (member.replace(' ', ''),)).fetchone():
@@ -1173,9 +1211,10 @@ def notify_group(grp):
 def notify_paid(gid):
     """입금 완료된 게스트 알림: 이름 · 나이대 · 성별 · 급수"""
     with db() as con:
-        g = con.execute('SELECT name, age, gender, level, gtype FROM guest WHERE id=?', (gid,)).fetchone()
+        g = con.execute('SELECT name, age, gender, level, gtype, by_member FROM guest WHERE id=?', (gid,)).fetchone()
     if g:
-        push_all('🏸 게스트 신청 완료', f"{g['name']} · {g['age']} · {g['gender']} · {g['level']}" + (f" · {g['gtype']}" if g['gtype'] else ''))
+        push_all('🏸 게스트 신청 완료', f"{g['name']} · {g['age']} · {g['gender']} · {g['level']}" + (f" · {g['gtype']}" if g['gtype'] else '')
+                 + (f" ({g['by_member']} 회원)" if g['by_member'] else ''))
 
 
 def push_key(h, q, d):
@@ -1544,6 +1583,7 @@ def admin_settings_save(h, q, d):
     if 'account_no' in vals: vals['account_no'] = re.sub(r'\D', '', vals['account_no'])
     if 'fee' in vals and not vals['fee'].isdigit(): raise ApiError('게스트비는 숫자로 입력해주세요')
     if 'max_guests' in vals and not vals['max_guests'].isdigit(): raise ApiError('정원은 숫자로 입력해주세요')
+    if vals.get('apply_until') and not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', vals['apply_until']): raise ApiError('마감 시간은 18:00 처럼 넣어주세요')
     if 'club_fee' in vals and (not vals['club_fee'].isdigit() or int(vals['club_fee']) <= 0): raise ApiError('회비는 0보다 큰 숫자로 입력해주세요')
     if vals.get('kakao_link') and not vals['kakao_link'].startswith('https://'): raise ApiError('카카오페이 링크는 https:// 로 시작해야 해요')
     with db() as con:
@@ -2057,6 +2097,7 @@ def admin_backup_restore(h, q, d):
 
 ROUTES = {
     ('GET', '/api/public'): public_info,
+    ('GET', '/api/public/member-pick'): public_member_pick,
     ('GET', '/api/public/guests'): public_guests,
     ('POST', '/api/apply'): apply,
     ('POST', '/api/apply/group'): apply_group,

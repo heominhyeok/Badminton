@@ -175,6 +175,11 @@
   #stepMember .cta{padding:14px}
   #stepMember .cta-wrap{padding-top:8px}
   .mem-find{position:relative}
+  #mpInput{width:100%;margin:4px 0 8px}
+  .mp-list{list-style:none;margin:0 0 6px;padding:0;min-height:120px;max-height:40vh;overflow-y:auto}
+  .mp-list button{display:block;width:100%;text-align:left;border:0;border-radius:12px;background:var(--field);padding:12px 16px;margin-bottom:6px;font-size:16px;font-weight:700;letter-spacing:1px}
+  .mp-list .none{padding:12px 4px;font-size:13px;color:var(--sub)}
+  .mp-who{display:block;margin:8px 0 0;border:0;background:none;padding:0;font-size:13px;font-weight:700;color:var(--green);text-align:left}
   .mem-list{list-style:none;position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:5;background:var(--bg);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.12);overflow:hidden}
   .mem-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:11px 14px;font-size:15px;font-weight:600;border-top:1px solid var(--line)}
   .mem-list li:first-child button{border-top:0}
@@ -584,6 +589,7 @@
         <input type="radio" name="gtype" id="gtD" value="당근"><label for="gtD">당근</label>
         <input type="radio" name="gtype" id="gtE" value="기타"><label for="gtE">기타</label>
       </div>
+      <button type="button" class="mp-who hidden" id="gtMWho"></button>
     </form>
     <div class="cta-wrap" id="applyCta"><button class="cta" id="applyBtn" type="button">신청하고 계좌 받기</button></div>
 
@@ -592,6 +598,14 @@
       <div class="done">
         <h2>오늘은 운동이 없어요</h2>
         <p>운동하는 날에 신청해주세요</p>
+      </div>
+    </div>
+
+    <!-- 설정 › 모임 '게스트 신청 마감 시간'이 지나면 이 안내만 -->
+    <div id="lateBox" class="hidden">
+      <div class="done">
+        <h2>오늘 게스트 신청 시간이<br>마감되었습니다</h2>
+        <p id="lateText">내일 다시 신청해주세요</p>
       </div>
     </div>
 
@@ -894,6 +908,8 @@
           <div><p class="lbl">게스트 정원</p><input name="max_guests" inputmode="numeric"></div>
         </div>
         <p class="lbl">클럽 월 회비(원) · 입금 금액 ÷ 회비 = 개월 수</p><input name="club_fee" inputmode="numeric">
+        <p class="lbl">게스트 신청 마감 시간</p><input name="apply_until" type="time" aria-label="게스트 신청 마감 시간">
+        <p class="hint">이 시간부터 오늘 게스트 신청이 마감돼요 ("내일 다시 신청해주세요" 안내). 비우면 마감 없음</p>
       </form>
       <form class="form field hidden" id="setBank" novalidate>
         <div class="acard yellow bal-card">
@@ -1191,6 +1207,17 @@
   </div>
 </div>
 
+<!-- 상도초회원게스트: 어느 회원의 게스트인지 고르기 (이름은 입력한 글자만 보이고 나머지는 가림) -->
+<div class="sheet-bg hidden" id="mpSheet">
+  <div class="sheet field" role="dialog" aria-modal="true" aria-labelledby="mpTitle">
+    <h3 id="mpTitle">어느 회원의 게스트인가요?</h3>
+    <p class="sheet-sub">초대한 상도초 회원 이름을 입력하고 골라주세요</p>
+    <input id="mpInput" maxlength="10" placeholder="회원 이름" autocomplete="off" aria-label="회원 이름" aria-controls="mpList">
+    <ul class="mp-list" id="mpList" role="listbox"></ul>
+    <button class="sheet-close" type="button" id="mpClose">닫기</button>
+  </div>
+</div>
+
 <!-- 입금완료 게스트 지우기: 삭제만 / 환불 -->
 <div class="sheet-bg hidden" id="gdSheet">
   <div class="sheet field" role="dialog" aria-modal="true" aria-labelledby="gdTitle">
@@ -1334,13 +1361,16 @@ function renderPublic(data){
   $("meetPlaceWrap").classList.toggle("hidden", !S.meet_place);
   $("countApply").textContent = c.confirmed;
   const left = Math.max(Number(S.max_guests) - c.confirmed - c.pending, 0);
-  $("seatText").textContent = data.closed ? "휴무" : left ? `${left}자리 남음` : "마감";
+  $("seatText").textContent = data.closed ? "휴무" : data.late ? "마감" : left ? `${left}자리 남음` : "마감";
   const done = !$("doneBox").classList.contains("hidden");   // 신청 완료 화면이면 입력칸 그대로 숨김
-  const full = !data.closed && !done && !me && left === 0;     // 마감: 신청한 적 없는 사람에게만 마감 안내
-  ["applyForm", "applyCta"].forEach(id => $(id).classList.toggle("hidden", done || !!data.closed || full));
+  const late = !data.closed && !done && !me && !!data.late;     // 신청 마감 시간이 지남 (설정 › 모임)
+  const full = !data.closed && !done && !me && !late && left === 0;     // 마감: 신청한 적 없는 사람에게만 마감 안내
+  ["applyForm", "applyCta"].forEach(id => $(id).classList.toggle("hidden", done || !!data.closed || full || late));
   $("closedBox").classList.toggle("hidden", !data.closed);
+  $("lateBox").classList.toggle("hidden", !late);
+  if (late) $("lateText").textContent = `신청은 ${S.apply_until}까지예요. 내일 다시 신청해주세요`;
   $("fullBox").classList.toggle("hidden", !full);
-  $("toMember").classList.toggle("hidden", !!data.closed || left === 0 || !!me || done);   // 휴무·마감·이미 신청했으면 숨김
+  $("toMember").classList.toggle("hidden", !!data.closed || !!data.late || left === 0 || !!me || done);   // 휴무·마감·이미 신청했으면 숨김
   GM.left = left;
   // 송금·완료 화면 금액은 내 신청 기준 (회원전용 묶음이면 합계)
   document.querySelectorAll(".fee").forEach(el => el.textContent = won(el.closest("#stepPay, #doneBox") ? myFee() : S.fee));
@@ -1474,6 +1504,46 @@ $("gmMemList").addEventListener("click", e => {
   $("gmMemList").classList.add("hidden"); gmMemOk();
 });
 document.addEventListener("click", e => { if (!e.target.closest(".mem-find")) $("gmMemList").classList.add("hidden"); });
+/* 상도초회원게스트 → 어느 회원의 게스트인지 고르기 (실시간 검색, 입력한 글자 말고는 가린 이름만 받음) */
+const MP = { pick: null, t: 0, seq: 0 };
+function mpShowPick(){
+  $("gtMWho").textContent = MP.pick ? `✓ ${MP.pick.label} 회원의 게스트 · 바꾸기` : "";
+  $("gtMWho").classList.toggle("hidden", !MP.pick);
+}
+$("gtMWho").addEventListener("click", () => openMemberPick());
+function openMemberPick(){
+  $("mpInput").value = ""; $("mpList").innerHTML = `<li class="none">이름을 입력하면 찾아드려요</li>`;
+  $("mpSheet").classList.remove("hidden"); setTimeout(() => $("mpInput").focus(), 50);
+}
+function closeMemberPick(){
+  $("mpSheet").classList.add("hidden");
+  if (!MP.pick) { $("gtM").checked = false; }     // 안 고르고 닫으면 유형 선택도 풀기
+}
+$("gtM").addEventListener("change", () => { if ($("gtM").checked) openMemberPick(); });
+$("gtM").nextElementSibling.addEventListener("click", () => { if ($("gtM").checked) openMemberPick(); });   // 이미 골랐어도 다시 누르면 바꾸기
+document.querySelectorAll('input[name="gtype"]').forEach(r => r.addEventListener("change", () => { if (r.value !== "회원" && r.checked) { MP.pick = null; mpShowPick(); } }));
+$("mpInput").addEventListener("input", () => {
+  clearTimeout(MP.t);
+  const word = $("mpInput").value.trim();
+  if (!word) return $("mpList").innerHTML = `<li class="none">이름을 입력하면 찾아드려요</li>`;
+  MP.t = setTimeout(async () => {
+    const seq = ++MP.seq;
+    try {
+      const r = await api(`/api/public/member-pick?q=${encodeURIComponent(word)}`);
+      if (seq !== MP.seq) return;
+      MP.list = r.members;
+      $("mpList").innerHTML = r.members.length
+        ? r.members.map((m, i) => `<li><button type="button" data-mp="${i}">${esc(m.label)}</button></li>`).join("")
+        : `<li class="none">맞는 회원이 없어요. 이름을 확인해주세요</li>`;
+    } catch {}
+  }, 180);
+});
+$("mpSheet").addEventListener("click", e => {
+  if (e.target.id === "mpSheet" || e.target.id === "mpClose") return closeMemberPick();
+  const b = e.target.closest("[data-mp]"); if (!b) return;
+  MP.pick = MP.list[+b.dataset.mp]; mpShowPick();
+  $("gtM").checked = true; $("mpSheet").classList.add("hidden");
+});
 async function apply(){
   const body = { name: $("name").value.trim(), age: $("age").value, gender: picked("gender"), level: picked("level"), gtype: picked("gtype") };
   if (!body.name) return toast("이름을 입력해주세요"), $("name").focus();
@@ -1481,6 +1551,10 @@ async function apply(){
   if (!body.gender) return toast("성별을 골라주세요");
   if (!body.level) return toast("급수를 골라주세요");
   if (!body.gtype) return toast("게스트 유형을 골라주세요");
+  if (body.gtype === "회원") {
+    if (!MP.pick) return toast("어느 회원의 게스트인지 골라주세요"), openMemberPick();
+    body.member_id = MP.pick.id; body.member_label = MP.pick.label;
+  }
   $("applyBtn").disabled = true;
   try {
     const r = await api("/api/apply", body);
@@ -1533,7 +1607,7 @@ function finish(){
   $("meName").textContent = me.name;
   $("meAgeGender").textContent = `${me.age} · ${me.gender}`;
   $("meLevel").textContent = me.level;
-  $("meGtype").textContent = GT_GUEST(me.gtype || "");
+  $("meGtype").textContent = GT_GUEST(me.gtype || "") + (me.member_label ? ` · ${me.member_label} 회원` : "");
   $("meGtypeRow").classList.toggle("hidden", !me.gtype);
   setDone(true);
   show("stepApply");
@@ -1788,7 +1862,7 @@ async function loadGuests(){
     ul.innerHTML = r.guests.map(g => `
       <li class="item">
         <span class="ava ${g.gender === "남" ? "m" : "f"}">${esc(g.name.slice(0,1))}</span>
-        <span class="who"><b>${esc(g.name)}</b>${g.by_member ? `<em class="grp-tag">${esc(g.by_member)} 회원 · ${g.grp_n}명</em>` : ""}${g.pay_name !== g.name && !g.by_member ? `<em>입금자명 ${esc(g.pay_name)}</em>` : ""}${g.manual ? `<em>수기</em>` : ""}${g.gtype ? `<em class="gt ${GTC(g.gtype)}">${esc(g.gtype)}</em>` : ""}
+        <span class="who"><b>${esc(g.name)}</b>${g.by_member ? `<em class="grp-tag">${esc(g.by_member)} 회원${g.grp_n ? ` · ${g.grp_n}명` : "의 게스트"}</em>` : ""}${g.pay_name !== g.name && !g.grp_n ? `<em>입금자명 ${esc(g.pay_name)}</em>` : ""}${g.manual ? `<em>수기</em>` : ""}${g.gtype ? `<em class="gt ${GTC(g.gtype)}">${esc(g.gtype)}</em>` : ""}
           <span>${esc(g.age)} · ${esc(g.gender)} · ${esc(g.level)}${g.level === "초심" ? "" : "급"} · ${when(g.created_at, r.date)} 신청${g.paid_at ? `<b class="paid-at">${mdhm(g.paid_at)} 입금</b>` : ""}${g.refund_at ? `<b class="paid-at rf">${mdhm(g.refund_at)} 환불</b>` : ""}</span></span>
         <span class="act ed">
           ${g.status === "환불" ? `<button class="btn-sm rf" type="button" disabled>환불</button>`
