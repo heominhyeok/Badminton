@@ -581,7 +581,7 @@ def apply(h, q, d):
     s = settings()
     if s['closed']: raise ApiError('오늘은 운동이 없어요. 운동하는 날에 신청해주세요')
     late_guard(s)
-    by_member = None
+    by_member = ''
     if gtype == '회원':      # 상도초회원게스트: 어느 회원의 게스트인지 골라야 함 (사용자 결정 2026-12-09)
         with db() as con:
             m = con.execute("SELECT name FROM member WHERE id=? AND status<>'탈퇴'", (str(d.get('member_id') or ''),)).fetchone()
