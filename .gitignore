@@ -5,3 +5,7 @@ __pycache__/
 *.pyc
 .bkit/
 .claude/
+
+# 통합 모니터링(board-hub) 상태·작업기록 — 공개 저장소라 올리지 않음
+board/
+작업내용/
