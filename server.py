@@ -660,6 +660,16 @@ def public_member_pick(h, q, d):
     h.json({'members': [{'id': r['id'], 'label': pick_mask(r['name'], word)} for r in rows]})
 
 
+def admin_member_pick(h, q, d):
+    """관리자 수기 입력 '어느 회원의 게스트' 찾기: 관리자 화면이라 이름을 가리지 않음 (탈퇴 제외, 최대 8명)"""
+    word = re.sub(r'\s+', '', clean(q.get('q'), 10))
+    if not word: return h.json({'members': []})
+    with db() as con:
+        rows = con.execute("""SELECT id, name FROM member WHERE status<>'탈퇴' AND INSTR(REPLACE(name,' ',''), ?) > 0
+                              ORDER BY REPLACE(name,' ','')<>?, INSTR(REPLACE(name,' ',''), ?), name LIMIT 8""", (word, word, word)).fetchall()
+    h.json({'members': [{'id': r['id'], 'name': r['name']} for r in rows]})
+
+
 def apply_group(h, q, d):
     """회원전용 게스트 신청: 회원 명단에 있는 회원이 게스트 여러 명을 한 번에 (회원 본인은 안 넣음).
     남은 자리만큼까지. 입금자명 = 회원 이름 하나, 금액 = 인원 × 게스트비 (사용자 결정 2026-12-03)"""
@@ -1055,23 +1065,44 @@ def admin_link_guests(h, q, d):
 
 
 def admin_deposit_link(h, q, d):
-    """입금 알림을 게스트 명단의 한 사람과 직접 연결 (관리자가 고름).
-    입금대기였으면 입금완료로 바꾸고(입금 시각 그대로) 관리자 폰 알림, 이미 입금완료면 연결만"""
-    dep_id, gid = d.get('deposit_id'), d.get('guest_id')
+    """입금 알림을 게스트 명단의 한 사람 또는 여러 사람과 직접 연결 (관리자가 고름).
+    여러 명이면 한 묶음(grp)으로 묶어 입금 하나에 연결 → 입금 알림에 'A · B' 로 표시 (사용자 결정 2026-12-17).
+    입금대기였던 사람은 입금완료로 바꾸고(입금 시각 그대로) 관리자 폰 알림, 이미 입금완료면 연결만"""
+    dep_id = d.get('deposit_id')
+    ids = d.get('guest_ids') or ([d.get('guest_id')] if d.get('guest_id') else [])
+    try: ids = list(dict.fromkeys(int(x) for x in ids))
+    except (TypeError, ValueError): raise ApiError('게스트를 다시 골라주세요')
+    if not ids: raise ApiError('게스트를 골라주세요')
+    if len(ids) > 20: raise ApiError('한 번에 20명까지 연결할 수 있어요')
     with LOCK, db() as con:
         dep = con.execute('SELECT id, received_at, guest_id, fee_note FROM deposit WHERE id=?', (dep_id,)).fetchone()
-        g = con.execute('SELECT id, name, status FROM guest WHERE id=?', (gid,)).fetchone()
         if not dep: raise ApiError('입금 알림을 찾을 수 없어요', 404)
-        if not g: raise ApiError('게스트를 찾을 수 없어요', 404)
         if dep['guest_id'] or dep['fee_note']: raise ApiError('이미 처리된 입금이에요', 409)
-        if con.execute("SELECT 1 FROM deposit WHERE guest_id=? OR (grp IS NOT NULL AND grp=(SELECT grp FROM guest WHERE id=? AND grp<>''))", (gid, gid)).fetchone():
-            raise ApiError(f"{g['name']}님은 이미 다른 입금과 연결돼 있어요", 409)
-        was_waiting = g['status'] == '입금대기'
-        if was_waiting:
-            con.execute("UPDATE guest SET status='신청완료', paid_at=? WHERE id=?", (dep['received_at'], gid))
-        con.execute('UPDATE deposit SET guest_id=?, linked=1 WHERE id=?', (gid, dep_id))
-    if was_waiting: notify_paid(gid)
-    h.json({'ok': True, 'name': g['name'], 'paid_now': was_waiting})
+        gs = []
+        for gid in ids:
+            g = con.execute('SELECT id, name, status, grp FROM guest WHERE id=?', (gid,)).fetchone()
+            if not g: raise ApiError('게스트를 찾을 수 없어요', 404)
+            if g['status'] == '환불': raise ApiError(f"{g['name']}님은 환불된 게스트예요", 409)
+            if con.execute("SELECT 1 FROM deposit WHERE guest_id=? OR (grp IS NOT NULL AND grp=(SELECT grp FROM guest WHERE id=? AND grp<>''))", (gid, gid)).fetchone():
+                raise ApiError(f"{g['name']}님은 이미 다른 입금과 연결돼 있어요", 409)
+            gs.append(g)
+        grp = None
+        if len(gs) > 1:
+            olds = {g['grp'] for g in gs}
+            if olds == {''}:
+                grp = secrets.token_hex(5)
+                con.executemany('UPDATE guest SET grp=? WHERE id=?', [(grp, g['id']) for g in gs])
+            elif len(olds) == 1:
+                grp = olds.pop()      # 같은 회원전용 묶음끼리는 그 묶음 그대로
+            else:
+                raise ApiError('회원전용으로 함께 신청한 게스트는 그 일행끼리만 함께 연결할 수 있어요', 409)
+        waiting = [g['id'] for g in gs if g['status'] == '입금대기']
+        con.executemany("UPDATE guest SET status='신청완료', paid_at=? WHERE id=?", [(dep['received_at'], gid) for gid in waiting])
+        con.execute('UPDATE deposit SET guest_id=?, grp=?, linked=1 WHERE id=?', (gs[0]['id'], grp, dep_id))
+    if grp and waiting: notify_group(grp)
+    elif waiting: notify_paid(waiting[0])
+    names = ' · '.join(g['name'] for g in gs)
+    h.json({'ok': True, 'name': names, 'count': len(gs), 'paid_now': len(waiting)})
 
 
 def admin_deposit_search(h, q, d):
@@ -1204,7 +1235,7 @@ def notify_group(grp):
     with db() as con:
         rows = con.execute('SELECT name, age, gender, level, by_member FROM guest WHERE grp=? ORDER BY id', (grp,)).fetchall()
     if rows:
-        push_all(f"🏸 게스트 {len(rows)}명 신청 완료 ({rows[0]['by_member']} 회원)",
+        push_all(f"🏸 게스트 {len(rows)}명 신청 완료" + (f" ({rows[0]['by_member']} 회원)" if rows[0]['by_member'] else ''),
                  ' / '.join(f"{g['name']} · {g['age']} · {g['gender']} · {g['level']}" for g in rows))
 
 
@@ -1409,7 +1440,7 @@ def admin_guests(h, q, d):
 
 
 def admin_add(h, q, d):
-    """관리자 수기 입력: 바로 입금완료로 명단에 추가 (자리 수 제한·주말 휴무와 상관없이)"""
+    """관리자 수기 입력: 입금대기로 명단에 추가 (자리 수 제한·주말 휴무와 상관없이). 입금 알림에서 추가하면 입금완료"""
     date = clean(d.get('date'), 10)
     name = clean(d.get('name'), 10)
     age, gender, level = clean(d.get('age')), clean(d.get('gender')), clean(d.get('level'))
@@ -1425,6 +1456,11 @@ def admin_add(h, q, d):
     if not 0 <= fee <= 1000000: raise ApiError('금액이 너무 커요')
     dep_id = d.get('deposit_id')
     with LOCK, db() as con:
+        by_member = ''
+        if gtype == '회원' and d.get('member_id'):   # 어느 회원의 게스트인지 (선택, 사용자 결정 2026-12-17)
+            m = con.execute("SELECT name FROM member WHERE id=? AND status<>'탈퇴'", (str(d.get('member_id')),)).fetchone()
+            if not m: raise ApiError('고른 회원을 찾을 수 없어요', 404)
+            by_member = m['name']
         dep = None
         if dep_id:   # 입금 알림에서 바로 추가: 그 알림과 연결하고 입금 시각을 그대로 씀
             dep = con.execute('SELECT id, received_at, guest_id, fee_note FROM deposit WHERE id=?', (dep_id,)).fetchone()
@@ -1436,10 +1472,11 @@ def admin_add(h, q, d):
         pay_name, n = name, 1
         while con.execute('SELECT 1 FROM guest WHERE meet_date=? AND pay_name=?', (date, pay_name)).fetchone():
             n += 1; pay_name = f'{name}{n}'
-        cur = con.execute("INSERT INTO guest(meet_date,name,phone4,age,gender,level,gtype,pay_name,fee,status,token,created_at,paid_at)"
-                          " VALUES (?,?,'',?,?,?,?,?,?,'신청완료',?,?,?)",
-                          (date, name, age, gender, level, gtype, pay_name, fee, 'manual-' + secrets.token_urlsafe(9), now(),
-                           dep['received_at'] if dep else now()))
+        # 수기 입력은 입금대기로 → 입금 알림과 연결하면 입금완료 (사용자 결정 2026-12-17). 입금 알림에서 바로 추가하면 입금완료
+        cur = con.execute("INSERT INTO guest(meet_date,name,phone4,age,gender,level,gtype,pay_name,fee,status,token,created_at,paid_at,by_member)"
+                          " VALUES (?,?,'',?,?,?,?,?,?,?,?,?,?,?)",
+                          (date, name, age, gender, level, gtype, pay_name, fee, '신청완료' if dep else '입금대기',
+                           'manual-' + secrets.token_urlsafe(9), now(), dep['received_at'] if dep else None, by_member))
         if dep: con.execute('UPDATE deposit SET guest_id=? WHERE id=?', (cur.lastrowid, dep['id']))
     h.json({'ok': True, 'id': cur.lastrowid})
 
@@ -2110,6 +2147,7 @@ ROUTES = {
     ('GET', '/api/admin/guests'): admin_guests,
     ('POST', '/api/admin/mark'): admin_mark,
     ('POST', '/api/admin/add'): admin_add,
+    ('GET', '/api/admin/member-pick'): admin_member_pick,
     ('POST', '/api/admin/days/save'): admin_day_save,
     ('POST', '/api/admin/days/delete'): admin_day_delete,
     ('POST', '/api/admin/days/off'): admin_day_off,

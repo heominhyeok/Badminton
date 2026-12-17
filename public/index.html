@@ -185,6 +185,10 @@
   .mem-list li:first-child button{border-top:0}
   .mem-list button:active,.mem-list button:focus-visible{background:var(--field);outline:0}
   .mem-list .none{padding:11px 14px;font-size:13px;color:var(--sub)}
+  .ls-sum{margin:10px 2px 0;font-size:13px;font-weight:700;color:var(--sub)}
+  .ls-sum.ok{color:var(--green)} .ls-sum.bad{color:var(--coral)}
+  .m-mem{margin-top:10px} .m-mem .lbl{font-size:13px;color:var(--sub);margin:0 2px 6px}
+  .m-mem input{width:100%} .m-mem .mp-who{margin-top:6px}
   .mem-ok{font-size:11.5px;color:var(--green);font-weight:600;margin:4px 0 0 2px}
   .grp-tag{font-style:normal;font-size:11px;font-weight:700;background:var(--yellow);color:var(--on-yellow);padding:1px 6px;border-radius:5px;margin-left:4px}
   .kv{list-style:none;border-top:1px solid var(--line);margin-top:6px}
@@ -1031,6 +1035,12 @@
         <input type="radio" name="mGtype" id="mgtD" value="당근"><label for="mgtD">당근</label>
         <input type="radio" name="mGtype" id="mgtE" value="기타"><label for="mgtE">기타</label>
       </div>
+      <div class="m-mem mem-find hidden" id="mMemBox">
+        <p class="lbl">어느 회원의 게스트인가요? (선택)</p>
+        <input id="mMember" maxlength="10" placeholder="회원 이름으로 찾기" autocomplete="off" aria-label="어느 회원의 게스트" aria-controls="mMemList" aria-autocomplete="list">
+        <ul class="mem-list hidden" id="mMemList" role="listbox"></ul>
+        <button type="button" class="mp-who hidden" id="mMemWho"></button>
+      </div>
       <label class="mfee"><span>금액</span><input id="mFee" inputmode="numeric" aria-label="금액"><span>원</span></label>
     </form>
     <div style="height:12px"></div>
@@ -1202,6 +1212,7 @@
     <p class="sheet-sub" id="lsSub"></p>
     <div class="mdate"><span>운동 날짜</span><button type="button" id="lsPrev" aria-label="전날">‹</button><b id="lsDate"></b><button type="button" id="lsNext" aria-label="다음날">›</button></div>
     <div class="cands ls-list" id="lsList"></div>
+    <p class="ls-sum hidden" id="lsSum"></p>
     <button class="cta" type="button" id="lsSave" style="margin-top:10px" disabled>게스트를 골라주세요</button>
     <button class="sheet-close" type="button" id="lsClose">닫기</button>
   </div>
@@ -1919,15 +1930,43 @@ document.querySelectorAll("[data-f]").forEach(b => b.addEventListener("click", (
 
 /* 관리자 수기 입력 */
 // from: 입금 알림에서 열 때 { id, sender, amount, received_at } — 이름·금액을 채우고 저장하면 그 알림과 연결
-const M = { date: "", dep: null };
+const M = { date: "", dep: null, mem: null, t: 0, seq: 0 };
+function mMemShow(){
+  $("mMemBox").classList.toggle("hidden", picked("mGtype") !== "회원");
+  $("mMemWho").textContent = M.mem ? `✓ ${M.mem.name} 회원의 게스트 · 빼기` : "";
+  $("mMemWho").classList.toggle("hidden", !M.mem);
+}
+document.querySelectorAll('input[name="mGtype"]').forEach(r => r.addEventListener("change", () => { if (r.value !== "회원") M.mem = null; mMemShow(); }));
+$("mMember").addEventListener("input", () => {
+  clearTimeout(M.t);
+  const word = $("mMember").value.trim();
+  if (!word) return $("mMemList").classList.add("hidden");
+  M.t = setTimeout(async () => {
+    const seq = ++M.seq;
+    try {
+      const r = await api(`/api/admin/member-pick?q=${encodeURIComponent(word)}`);
+      if (seq !== M.seq || $("mMember").value.trim() !== word) return;
+      M.list = r.members;
+      $("mMemList").innerHTML = r.members.length ? r.members.map((m, i) => `<li><button type="button" role="option" data-mm="${i}">${esc(m.name)}</button></li>`).join("")
+        : `<li class="none">'${esc(word)}' 회원이 없어요</li>`;
+      $("mMemList").classList.remove("hidden");
+    } catch {}
+  }, 180);
+});
+$("mMemList").addEventListener("click", e => {
+  const b = e.target.closest("[data-mm]"); if (!b) return;
+  M.mem = M.list[+b.dataset.mm]; $("mMember").value = ""; $("mMemList").classList.add("hidden"); mMemShow();
+});
+$("mMemWho").addEventListener("click", () => { M.mem = null; mMemShow(); });
+document.addEventListener("click", e => { if (!e.target.closest("#mMemBox")) $("mMemList").classList.add("hidden"); });
 function openManual(from){
-  $("mForm").reset();
+  $("mForm").reset(); M.mem = null; mMemShow();
   M.dep = from || null;
   M.date = from ? from.received_at.slice(0, 10) : L.date;
   $("mName").value = from ? from.sender || "" : "";
   $("mFee").value = from ? (from.amount ?? "") : (S.fee || "");
   $("mSheetTitle").textContent = from ? "입금 내역으로 명단 추가" : "명단 수기 입력";
-  $("mSheetSub").textContent = from ? `입금 ${from.received_at.slice(5, 16).replace("-", "/")} · ${from.sender || "-"} ${from.amount == null ? "" : won(from.amount)}` : "입금완료로 바로 들어가요";
+  $("mSheetSub").textContent = from ? `입금 ${from.received_at.slice(5, 16).replace("-", "/")} · ${from.sender || "-"} ${from.amount == null ? "" : won(from.amount)}` : "입금대기로 들어가요 · 입금 알림과 연결하면 입금완료";
   renderMDate();
   $("mSheet").classList.remove("hidden");
 }
@@ -1948,6 +1987,7 @@ $("mSave").addEventListener("click", async () => {
   $("mSave").disabled = true;
   try {
     if (M.dep) body.deposit_id = M.dep.id;
+    if (body.gtype === "회원" && M.mem) body.member_id = M.mem.id;
     await api("/api/admin/add", body);
     $("mSheet").classList.add("hidden"); toast(`${shortDate(body.date)} 명단에 ${body.name} 추가했어요`);
     if (M.dep) loadDeposits(); else { L.date = body.date; L.page = 1; loadGuests(); }
@@ -2399,7 +2439,7 @@ const DP = { page: 1, date: "" };    // date 비어 있으면 서버가 오늘�
 let DEPS = {};
 // 입금 한 줄의 처리 상태 표시 (목록·검색 공통)
 function depTag(x){
-  if (x.grp_names) return `<span class="tag-ok">${esc(x.by_member || "")} 회원 · 게스트 ${x.grp_names.split(" · ").length}명 (${esc(x.grp_names)}) 자동확인</span>`;
+  if (x.grp_names) return `<span class="tag-ok">${x.by_member && !x.linked ? `${esc(x.by_member)} 회원 · ` : ""}게스트 ${x.grp_names.split(" · ").length}명 (${esc(x.grp_names)}) ${x.linked ? "매칭확인" : "자동확인"}</span>`;
   if (x.guest_id && x.guest_status === "환불") return `<span class="tag-no">환불 · ${esc(x.guest_name || "")}</span>`;
   return x.guest_id ? `<span class="tag-ok">${esc(x.guest_name || "삭제된 신청")}${x.guest_gtype ? ` · ${esc(x.guest_gtype)}` : ""} ${x.linked ? "매칭확인" : x.guest_manual ? "명단 추가됨" : "자동확인"}</span>`
     : x.fee_note ? `<span class="tag-ok">회비 · ${esc(x.fee_note)}</span>`
@@ -2408,11 +2448,11 @@ function depTag(x){
 }
 // 처리 안 된 입금 옆 '명단 연결' 버튼 (게스트 명단의 한 사람과 직접 연결)
 const linkBtn = () => "";   // 미정 입금은 한 줄 태그만 → 누르면 처리 방법 고르기 (2026-12-08)
-/* 입금 ↔ 게스트 명단 연결: 이름을 골라 연결 → '홍길동 매칭확인', 입금대기였으면 입금완료로 */
-const LS = { dep: null, date: "", guests: [], pick: null };
+/* 입금 ↔ 게스트 명단 연결: 한 명 또는 여러 명을 골라 연결 → '홍길동 매칭확인' / '게스트 2명 (A · B) 매칭확인', 입금대기였으면 입금완료로 */
+const LS = { dep: null, date: "", guests: [], picks: [] };
 function openLink(x){
   if (!x || ME?.viewer) return;
-  Object.assign(LS, { dep: x, date: x.received_at.slice(0, 10), pick: null });
+  Object.assign(LS, { dep: x, date: x.received_at.slice(0, 10), picks: [] });
   $("lsSub").textContent = `입금 ${+x.received_at.slice(5, 7)}/${+x.received_at.slice(8, 10)} ${x.received_at.slice(11, 16)} · ${x.sender || "-"} ${x.amount == null ? "" : won(x.amount)}`;
   $("lSheet").classList.remove("hidden"); loadLink();
 }
@@ -2428,26 +2468,39 @@ function renderLink(){
   const list = [...LS.guests].sort((a, b) => hit(b) - hit(a));
   $("lsList").innerHTML = list.length ? list.map(g => {
     const st = g.linked ? ["st-l", "다른 입금과 연결됨"] : g.status === "환불" ? ["st-l", "환불"] : g.status === "신청완료" ? ["st-p", "입금완료"] : ["st-w", "입금대기"];
-    return `<button type="button" class="cand${LS.pick === g.id ? " on" : ""}${g.linked ? " done-g" : ""}" data-lg="${g.id}"${g.linked ? " disabled" : ""}>
+    const off = g.linked || g.status === "환불";
+    return `<button type="button" class="cand${LS.picks.includes(g.id) ? " on" : ""}${off ? " done-g" : ""}" data-lg="${g.id}"${off ? " disabled" : ""} aria-pressed="${LS.picks.includes(g.id)}">
       <span class="ck" aria-hidden="true"></span>
       <span class="cn"><b>${esc(g.name)}${g.by_member ? `<em class="grp-tag">${esc(g.by_member)} 회원</em>` : ""}${hit(g) ? ' <i class="role">이름 일치</i>' : ""}${g.gtype ? `<em class="gt ${GTC(g.gtype)}">${esc(g.gtype)}</em>` : ""}</b><span>${esc(g.age)} · ${esc(g.gender)} · ${esc(g.level)}${g.level === "초심" ? "" : "급"} · ${won(g.fee)}</span></span>
       <span class="how ${st[0]}">${st[1]}</span></button>`;
   }).join("") : `<p class="sheet-sub" style="margin:20px 2px">이 날 게스트 명단이 없어요. 날짜를 바꿔보세요</p>`;
-  const g = LS.guests.find(x => x.id === LS.pick);
-  $("lsSave").disabled = !g;
-  $("lsSave").textContent = !g ? "게스트를 골라주세요" : g.status === "신청완료" ? `${g.name} 님과 연결 (이미 입금완료)` : `${g.name} 님과 연결하고 입금완료`;
+  const ps = LS.picks.map(id => LS.guests.find(x => x.id === id)).filter(Boolean);
+  const sum = ps.reduce((a, g) => a + (g.fee || 0), 0), amt = LS.dep.amount;
+  // 고른 사람들의 게스트비 합계 ↔ 입금액 (다르면 빨간 글씨로 알려주되 연결은 가능)
+  $("lsSum").classList.toggle("hidden", !ps.length);
+  $("lsSum").className = `ls-sum${ps.length ? "" : " hidden"}${ps.length && amt != null ? (sum === amt ? " ok" : " bad") : ""}`;
+  $("lsSum").textContent = !ps.length ? "" : `선택 ${ps.length}명 · ${won(sum)}` + (amt == null ? "" : sum === amt ? ` = 입금 ${won(amt)} ✓` : ` · 입금 ${won(amt)}과 달라요`);
+  $("lsSave").disabled = !ps.length;
+  $("lsSave").textContent = !ps.length ? "게스트를 골라주세요"
+    : ps.length > 1 ? `${ps.length}명과 연결${ps.some(g => g.status === "입금대기") ? "하고 입금완료" : ""}`
+    : ps[0].status === "신청완료" ? `${ps[0].name} 님과 연결 (이미 입금완료)` : `${ps[0].name} 님과 연결하고 입금완료`;
 }
-$("lsList").addEventListener("click", e => { const b = e.target.closest("[data-lg]"); if (b && !b.disabled) { LS.pick = +b.dataset.lg; renderLink(); } });
-$("lsPrev").addEventListener("click", () => { LS.date = addDays(LS.date, -1); LS.pick = null; loadLink(); });
-$("lsNext").addEventListener("click", () => { LS.date = addDays(LS.date, 1); LS.pick = null; loadLink(); });
+$("lsList").addEventListener("click", e => {
+  const b = e.target.closest("[data-lg]"); if (!b || b.disabled) return;
+  const id = +b.dataset.lg, i = LS.picks.indexOf(id);
+  if (i < 0) LS.picks.push(id); else LS.picks.splice(i, 1);
+  renderLink();
+});
+$("lsPrev").addEventListener("click", () => { LS.date = addDays(LS.date, -1); LS.picks = []; loadLink(); });
+$("lsNext").addEventListener("click", () => { LS.date = addDays(LS.date, 1); LS.picks = []; loadLink(); });
 $("lSheet").addEventListener("click", e => { if (e.target.id === "lSheet") $("lSheet").classList.add("hidden"); });
 $("lsClose").addEventListener("click", () => $("lSheet").classList.add("hidden"));
 $("lsSave").addEventListener("click", async () => {
   $("lsSave").disabled = true;
   try {
-    const r = await api("/api/admin/deposits/link", { deposit_id: LS.dep.id, guest_id: LS.pick });
+    const r = await api("/api/admin/deposits/link", { deposit_id: LS.dep.id, guest_ids: LS.picks });
     $("lSheet").classList.add("hidden");
-    toast(r.paid_now ? `${r.name} 매칭확인 · 입금완료로 바꿨어요` : `${r.name} 매칭확인 (이미 입금완료)`);
+    toast(r.paid_now ? `${r.name} 매칭확인 · ${r.count > 1 ? `${r.paid_now}명 ` : ""}입금완료로 바꿨어요` : `${r.name} 매칭확인 (이미 입금완료)`);
     loadDeposits(); if (!$("sSheet").classList.contains("hidden")) runSearch();
   } catch (e) { adminFail(e); renderLink(); }
 });
