@@ -102,6 +102,10 @@ def init_db():
             paid_on TEXT, amount INTEGER, deposit_id INTEGER,
             PRIMARY KEY (member_id, ym)
         );
+        CREATE TABLE IF NOT EXISTS member_back (    -- 탈퇴했다가 복귀한 기록 (여러 번이면 여러 줄)
+            id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL,
+            left_ym TEXT NOT NULL, back_on TEXT NOT NULL    -- 탈퇴한 달 YYYY-MM, 복귀한 날 YYYY-MM-DD
+        );
         CREATE TABLE IF NOT EXISTS push_sub (   -- 관리자 폰 알림 주소 (로그아웃해도 유지)
             endpoint TEXT PRIMARY KEY,
             p256dh TEXT NOT NULL, auth TEXT NOT NULL,
@@ -1743,13 +1747,36 @@ def member_rows(con):
     return out
 
 
+def member_backs(con):
+    """{회원: [{left_ym, back_on, due}]} 복귀 기록 (오래된 순). due = 회비를 다시 내는 달"""
+    out = {}
+    for r in con.execute('SELECT member_id, left_ym, back_on FROM member_back ORDER BY back_on, id'):
+        out.setdefault(r['member_id'], []).append(
+            {'left_ym': r['left_ym'], 'back_on': r['back_on'], 'due': club.back_due(r['back_on'])})
+    return out
+
+
+def record_back(con, mid):
+    """오늘 날짜로 복귀 기록. 예전 탈퇴 표시는 남기고, 이번 달부터의 탈퇴 표시만 지움"""
+    ym = this_ym()
+    rows = member_rows(con).get(mid, {})
+    left = club.open_left(rows, member_backs(con).get(mid, []))
+    if not left:      # 회비를 낸 달에 탈퇴하면 탈퇴 표시가 없음 → 마지막으로 낸 달을 탈퇴한 달로 봄
+        left = max((y for y, k in rows.items() if k == '납부' and y <= ym), default=ym)
+    con.execute("DELETE FROM fee WHERE member_id=? AND kind='탈퇴' AND ym>=?", (mid, ym))
+    con.execute('INSERT INTO member_back(member_id, left_ym, back_on) VALUES (?,?,?)', (mid, min(left, ym), today()))
+
+
 def auto_fee(con, dep_id, sender, amount):
     """입금 → 회비 자동 처리. 처리했으면 '홍길동 11월' 같은 설명, 판단이 안 서면 None (미정)"""
     fee = club_fee()
     if not amount or amount < fee:
         return None
     mems = [dict(r) for r in con.execute("SELECT id, name, status, since FROM member WHERE status<>'탈퇴'")]
-    fill_status_months(con)       # 병가·출장 달을 먼저 기록 → 이번 달 회비면 그 칸을 납부로 바꿈
+    backs = member_backs(con)
+    for m in mems:
+        if m['id'] in backs: m['due'] = backs[m['id']][-1]['due']
+    fill_status_months(con)      # 병가·출장 달을 먼저 기록 → 이번 달 회비면 그 칸을 납부로 바꿈
     plan = club.plan_fee(sender, amount, fee, mems, member_rows(con), this_ym(), today())
     if not plan:
         return None
@@ -1768,6 +1795,8 @@ def admin_club(h, q, d):
     with LOCK, db() as con:
         fill_status_months(con)
         members = [dict(r) for r in con.execute('SELECT id, name, role, status, exempt, sort, since FROM member ORDER BY sort, id')]
+        backs = member_backs(con)
+        for m in members: m['backs'] = backs.get(m['id'], [])
         fees = [dict(r) for r in con.execute('SELECT member_id m, ym, kind, paid_on, amount, deposit_id FROM fee')]
         roles = get_roles(con)
     h.json({'members': members, 'fees': fees, 'roles': roles, 'fee': club_fee(), 'ym': this_ym(), 'today': today()})
@@ -1783,27 +1812,54 @@ def admin_member_save(h, q, d):
         if role and role not in get_roles(con): raise ApiError('없는 역할이에요')
         dup = con.execute('SELECT 1 FROM member WHERE name=? AND id<>?', (name, mid or 0)).fetchone()
         if dup: raise ApiError('같은 이름의 회원이 있어요. 구분되게 적어주세요 (예: 김민수B)', 409)
+        back = undone = False
         if mid:
-            if not con.execute('UPDATE member SET name=?, role=?, status=?, exempt=? WHERE id=?',
-                               (name, role, status, exempt, mid)).rowcount:
-                raise ApiError('없는 회원이에요', 404)
+            old = con.execute('SELECT id, status FROM member WHERE id=?', (mid,)).fetchone()
+            if not old: raise ApiError('없는 회원이에요', 404)
+            mid = old['id']
+            con.execute('UPDATE member SET name=?, role=?, status=?, exempt=? WHERE id=?', (name, role, status, exempt, mid))
+            if old['status'] == '탈퇴' and status != '탈퇴':
+                # 지난달 이전에 탈퇴한 회원을 상태로 되돌려도 복귀로 기록 (이번 달 탈퇴는 잘못 누른 것으로 보고 그냥 취소)
+                left = club.open_left(member_rows(con).get(mid, {}), member_backs(con).get(mid, []))
+                if left and left < ym:
+                    record_back(con, mid); back = True
+            elif old['status'] != '탈퇴' and status == '탈퇴':
+                # 이번 달에 복귀한 회원을 다시 탈퇴로 바꾸면 그 복귀를 취소 (잘못 누른 것). 복귀 뒤 회비를 냈으면 진짜 탈퇴로 봄
+                b = con.execute('SELECT id, left_ym FROM member_back WHERE member_id=? AND substr(back_on,1,7)=? ORDER BY id DESC', (mid, ym)).fetchone()
+                if b and not con.execute("SELECT 1 FROM fee WHERE member_id=? AND kind='납부' AND ym>=?", (mid, ym)).fetchone():
+                    con.execute('DELETE FROM member_back WHERE id=?', (b['id'],))
+                    undone = bool(con.execute("SELECT 1 FROM fee WHERE member_id=? AND ym=? AND kind='탈퇴' AND ym<?", (mid, b['left_ym'], ym)).fetchone())
         else:
             srt = con.execute('SELECT COALESCE(MAX(sort),0)+1 FROM member').fetchone()[0]
             mid = con.execute('INSERT INTO member(name, role, status, exempt, sort, since, created_at) VALUES (?,?,?,?,?,?,?)',
                               (name, role, status, exempt, srt, club.first_due(ym, today()), now())).lastrowid
         # 이번 달 기록: 병가·출장·탈퇴면 그 상태로 (낸 기록이 있으면 그대로), 활동으로 돌아오면 이번 달 상태 기록을 지움
         cur = con.execute('SELECT kind FROM fee WHERE member_id=? AND ym=?', (mid, ym)).fetchone()
-        if status != '활동' and (not cur or cur['kind'] != '납부'):
+        if undone:              # 원래 탈퇴한 달 표시가 남아 있으니 이번 달 칸은 비움
+            con.execute("DELETE FROM fee WHERE member_id=? AND ym=? AND kind<>'납부'", (mid, ym))
+        elif status != '활동' and (not cur or cur['kind'] != '납부'):
             con.execute('INSERT OR REPLACE INTO fee(member_id, ym, kind) VALUES (?,?,?)', (mid, ym, status))
         if status == '활동' and cur and cur['kind'] in ('병가', '출장', '탈퇴'):
             con.execute('DELETE FROM fee WHERE member_id=? AND ym=?', (mid, ym))
         if status != '탈퇴':     # 탈퇴를 되돌리면 이후 달의 탈퇴 표시도 지움
             con.execute("DELETE FROM fee WHERE member_id=? AND kind='탈퇴' AND ym>=?", (mid, ym))
-    h.json({'ok': True, 'id': mid})
+    h.json({'ok': True, 'id': mid, 'back': today() if back else ''})
+
+
+def admin_member_back(h, q, d):
+    """탈퇴 회원 복귀: 오늘 날짜로 복귀 기록 + 상태 '활동'. 15일 전이면 이번 달부터, 15일부터는 다음 달부터 회비"""
+    with LOCK, db() as con:
+        m = con.execute('SELECT id, name, status FROM member WHERE id=?', (d.get('id'),)).fetchone()
+        if not m: raise ApiError('없는 회원이에요', 404)
+        if m['status'] != '탈퇴': raise ApiError('탈퇴한 회원이 아니에요', 409)
+        record_back(con, m['id'])
+        con.execute("UPDATE member SET status='활동' WHERE id=?", (m['id'],))
+    h.json({'ok': True, 'name': m['name'], 'back': today(), 'due': club.back_due(today())})
 
 
 def admin_member_delete(h, q, d):
     with LOCK, db() as con:
+        con.execute('DELETE FROM member_back WHERE member_id=?', (d.get('id'),))
         con.execute('DELETE FROM fee WHERE member_id=?', (d.get('id'),))
         con.execute('DELETE FROM member WHERE id=?', (d.get('id'),))
     h.json({'ok': True})
@@ -1928,7 +1984,8 @@ def report_data(ym):
     with db() as con:
         fill_status_months(con)
         members = [dict(r) for r in con.execute('SELECT id, name, since, sort FROM member ORDER BY sort, id')]
-        left = {r['member_id']: r['m'] for r in con.execute("SELECT member_id, MIN(ym) m FROM fee WHERE kind='탈퇴' GROUP BY member_id")}
+        backs, kinds = member_backs(con), member_rows(con)
+        left = {m['id']: club.open_left(kinds.get(m['id'], {}), backs.get(m['id'], [])) for m in members}
         status = {}
         for r in con.execute("SELECT member_id, kind FROM fee WHERE ym=? AND kind IN ('병가','출장')", (ym,)):
             status[r['member_id']] = r['kind']
@@ -1938,9 +1995,10 @@ def report_data(ym):
         g = con.execute("SELECT COUNT(*) n, COALESCE(SUM(fee),0) s FROM guest WHERE status='신청완료' AND substr(meet_date,1,7)=?", (ym,)).fetchone()
     first = min((m['since'] or ym for m in members), default=ym)
     def is_member(m, at):
-        return (m['since'] or first) <= at and not (left.get(m['id']) and left[m['id']] <= at)
+        return (m['since'] or first) <= at and not (left.get(m['id']) and left[m['id']] <= at) and not club.in_gap(at, backs.get(m['id'], []))
     new = [m for m in members if m['since'] == ym and ym != first]
-    quit_ = [m for m in members if left.get(m['id']) == ym]
+    quit_ = [m for m in members if left.get(m['id']) == ym or any(b['left_ym'] == ym for b in backs.get(m['id'], []))]
+    came = [m for m in members if club.back_in(ym, backs.get(m['id'], []))]      # 그 달 복귀 (신입과 따로 셈)
     names = lambda ms: [m['name'] for m in ms]
     cur = [r for r in paid if r['ym'] == ym]
     back = [r for r in paid if r['ym'] < ym]
@@ -1989,10 +2047,10 @@ def report_data(ym):
         income = bal['income']
     return ({
         'month': ym, 'fee': fee, 'lines': lines, 'income': income, 'bal': bal, 'outs': outs, 'spend': spend,
-        'new': names(new), 'quit': names(quit_),
+        'new': names(new), 'came': names(came), 'quit': names(quit_),
         'sick': [m['name'] for m in members if status.get(m['id']) == '병가'],
         'trip': [m['name'] for m in members if status.get(m['id']) == '출장'],
-        'count': {'prev': sum(is_member(m, prev) for m in members), 'join': len(new), 'quit': len(quit_),
+        'count': {'prev': sum(is_member(m, prev) for m in members), 'join': len(new), 'back': len(came), 'quit': len(quit_),
                   'now': sum(is_member(m, ym) for m in members)},
     })
 
@@ -2007,7 +2065,8 @@ def admin_club_export(h, q, d):
         fees = {}
         for r in con.execute('SELECT member_id, ym, kind, paid_on, amount FROM fee'):
             fees.setdefault(r['member_id'], {})[r['ym']] = dict(r)
-    data = club.fee_sheet(int(year), members, fees)
+        backs = member_backs(con)
+    data = club.fee_sheet(int(year), members, fees, backs)
     from urllib.parse import quote
     fname = quote(f'상도초클럽_회비현황_{year}.xlsx')
     h.send_response(200)
@@ -2026,7 +2085,7 @@ def admin_club_import(h, q, d):
     except Exception as e:  # noqa
         raise ApiError(f'엑셀을 읽지 못했어요: {e}')
     with LOCK, db() as con:
-        con.execute('DELETE FROM fee'); con.execute('DELETE FROM member')
+        con.execute('DELETE FROM fee'); con.execute('DELETE FROM member'); con.execute('DELETE FROM member_back')
         ids = {}
         for m in r['members']:
             ids[m['name']] = con.execute('INSERT INTO member(name, role, status, exempt, sort, since, created_at) VALUES (?,?,?,?,?,?,?)',
@@ -2176,6 +2235,7 @@ ROUTES = {
     ('POST', '/api/admin/users/perm'): users_perm,
     ('GET', '/api/admin/club'): admin_club,
     ('POST', '/api/admin/members/save'): admin_member_save,
+    ('POST', '/api/admin/members/back'): admin_member_back,
     ('POST', '/api/admin/members/delete'): admin_member_delete,
     ('POST', '/api/admin/roles/add'): admin_role_add,
     ('POST', '/api/admin/roles/delete'): admin_role_delete,

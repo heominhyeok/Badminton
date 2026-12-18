@@ -80,7 +80,7 @@ def _cell(v, year, month):
     for k in ('병가', '출장', '탈퇴'):
         if k in s:
             return k, None
-    if '미납' in s or '면제' in s:
+    if '미납' in s or '면제' in s or s.startswith('복귀'):   # '복귀 12월 18일' 은 낸 날짜가 아님
         return None
     m = re.search(r'(\d{1,2})\D+(\d{1,2})', s)   # '7월 1일', '8워 27일' 같은 손으로 쓴 날짜
     if m:
@@ -180,6 +180,28 @@ def first_due(since, joined_at=None):
     return since
 
 
+# 탈퇴 → 복귀: backs = [{left_ym: 탈퇴한 달, back_on: 복귀한 날}] (회원 한 명, 여러 번일 수 있음)
+def back_due(back_on):
+    """복귀한 회원이 회비를 다시 내는 달: 15일 전 복귀면 그 달, 15일부터는 다음 달 (신입 가입과 같은 기준)"""
+    return first_due(back_on[:7], back_on)
+
+
+def open_left(kinds, backs=()):
+    """아직 복귀하지 않은 탈퇴 달 (없으면 None). kinds = {ym: kind}. 마지막 복귀 달보다 이른 탈퇴는 이미 복귀로 끝난 것"""
+    since = max((b['back_on'][:7] for b in backs), default='')
+    return min((ym for ym, k in kinds.items() if k == '탈퇴' and ym >= since), default=None)
+
+
+def in_gap(ym, backs=()):
+    """탈퇴한 달부터 복귀 전달까지 = 회원이 아니던 기간"""
+    return any(b['left_ym'] <= ym < b['back_on'][:7] for b in backs)
+
+
+def back_in(ym, backs=()):
+    """그 달에 복귀했으면 그 기록"""
+    return next((b for b in backs if b['back_on'][:7] == ym), None)
+
+
 def pay_floor(paid_on):
     """이 날 낸 회비가 들어갈 수 있는 가장 이른 달 (사용자 규칙)
     그 달 15일 전까지 안 낸 달은 무조건 미납 → 15일 전에 내면 그 달부터, 15일부터는 다음 달부터"""
@@ -247,7 +269,7 @@ def plan_fee(sender, amount, fee, members, rows_by_member, today_ym, paid_on=Non
     plan = []
     for m in found:
         rows = rows_by_member.get(m['id'], {})
-        start = want or next_due(rows, today_ym, m.get('since'), paid_on)
+        start = want or max(next_due(rows, today_ym, m.get('since'), paid_on), m.get('due') or '')   # due = 복귀한 회원이 다시 내는 달
         yms = ym_range(start, per)
         if any(rows.get(ym) == '납부' for ym in yms):   # 이미 낸 달과 겹치면 미정
             return None
@@ -354,8 +376,9 @@ def write_xlsx(sheet_name, grid, widths, merges=(), freeze=True, heights=None):
     return buf.getvalue()
 
 
-def fee_sheet(year, members, fees):
+def fee_sheet(year, members, fees, backs=None):
     """회비 현황 엑셀: 번호·이름·임원·1~12월·비고 + 아래에 납부 인원·합계
+    backs: {id: [{left_ym, back_on}]} 탈퇴했다가 복귀한 기록
     members: [{id,name,role,status,exempt,since}], fees: {id: {ym: {kind, paid_on, amount}}}
     미리 낸 달은 '1월 3일 (선납)' 처럼 낸 날짜 + 선납"""
     y = str(year)
@@ -363,33 +386,40 @@ def fee_sheet(year, members, fees):
     grid = [[(f'상도초클럽 회비현황({y}년)', 1)] + [('', 1)] * 15, [],
             [(h, 2) for h in ['번호', '이름', '임 원'] + [f'{m}월' for m in range(1, 13)] + ['비고']]]
     paid_n, total = [0] * 12, [0] * 12
-    joined, quit_n, members_n = [0] * 12, [0] * 12, [0] * 12
+    joined, quit_n, back_n, members_n = [0] * 12, [0] * 12, [0] * 12, [0] * 12
     # 처음 기록이 시작된 달에 있던 회원은 '원래 회원' (가입자로 세지 않음)
     first_since = min((m.get('since') or months[0] for m in members), default=months[0])
     no = 0
     for m in members:
         rows = fees.get(m['id'], {})
-        left = min((ym for ym, r in rows.items() if r['kind'] == '탈퇴'), default=None)
+        bs = (backs or {}).get(m['id'], [])
+        left = open_left({ym: r['kind'] for ym, r in rows.items()}, bs)
         since = m.get('since') or months[0]
         for i, ym in enumerate(months):
             if since == ym and since != first_since: joined[i] += 1      # 그 달 가입
-            if left == ym: quit_n[i] += 1                                 # 그 달 탈퇴
-            if since <= ym and not (left and left <= ym): members_n[i] += 1   # 그 달 회원 (병가·출장·면제 포함)
-        if (left and left < months[0]) or since > months[-1]:
+            if left == ym or any(b['left_ym'] == ym for b in bs): quit_n[i] += 1   # 그 달 탈퇴
+            if back_in(ym, bs): back_n[i] += 1                            # 그 달 복귀
+            if since <= ym and not (left and left <= ym) and not in_gap(ym, bs): members_n[i] += 1   # 그 달 회원 (병가·출장·면제 포함)
+        away = all(in_gap(ym, bs) and ym not in rows for ym in months)    # 한 해 내내 탈퇴 상태였음
+        if (left and left < months[0]) or since > months[-1] or away:
             continue                                   # 그 해에 회원이 아니었음
         no += 1
         line = [(no, 3), (m['name'], 8), (m['role'] or '', 3)]
         for i, ym in enumerate(months):
-            r = rows.get(ym)
+            r, b = rows.get(ym), back_in(ym, bs)
             if r and r['kind'] == '납부':
                 p = r.get('paid_on') or ''
                 pre = bool(p) and p[:7] < ym
-                txt = (f'{int(p[5:7])}월 {int(p[8:10])}일' + (' (선납)' if pre else '')) if p else '납부'
+                txt = (f'{int(p[5:7])}월 {int(p[8:10])}일' + (' (선납)' if pre else ' (복귀)' if b else '')) if p else '납부'
                 line.append((txt, 6 if pre else 3))
             elif r:
                 line.append((r['kind'], 5 if r['kind'] == '탈퇴' else 4))
             elif (left and ym > left) or ym < since:
                 line.append(('', 7))
+            elif in_gap(ym, bs):
+                line.append(('-', 7))
+            elif b:
+                line.append((f"복귀 {int(b['back_on'][5:7])}월 {int(b['back_on'][8:10])}일", 4))
             elif m['exempt']:
                 line.append(('면제', 7))
             else:
@@ -411,7 +441,7 @@ def fee_sheet(year, members, fees):
             total[i] += r.get('amount') or 0
             paid_n[i] += 1
     grid.append([])
-    foot = (('납부 인원 (입금한 달, 명분 · 재무·총무 제외)', paid_n, sum(paid_n)), ('가입자', joined, sum(joined)), ('탈퇴자', quit_n, sum(quit_n)),
+    foot = (('납부 인원 (입금한 달, 명분 · 재무·총무 제외)', paid_n, sum(paid_n)), ('가입자', joined, sum(joined)), ('탈퇴자', quit_n, sum(quit_n)), ('복귀자', back_n, sum(back_n)),
             ('총회원 (병가·출장 포함)', members_n, ''), ('회비 수입 (입금한 달 기준)', total, sum(total)))
     for label, vals, tail in foot:
         st = 9 if label.startswith('회비 수입') else 3          # 금액은 천 단위 쉼표
@@ -467,12 +497,13 @@ def report_sheet(r):
     row([('소계', 2), ('', 2), (r['income'], 9), ('소계', 2), ('', 2), (r['spend'], 9), ('', 2)], 22)
     row([])
     row([('[기타사항]', 12)])
-    for label, key in (('신입회원', 'new'), ('탈퇴', 'quit'), ('병가', 'sick'), ('출장', 'trip')):
+    for label, key in (('신입회원', 'new'), ('복귀', 'came'), ('탈퇴', 'quit'), ('병가', 'sick'), ('출장', 'trip')):
         names = r[key]
+        if key == 'came' and not names: continue          # 복귀는 있는 달에만
         n = row([(f"● {label}({len(names)}명)" + (f" : {', '.join(names)}" if names else ''), 14)] + [('', 14)] * 6); merges.append(f'A{n}:G{n}')
     row([])
     c = r['count']
-    row([('', 0)] * 2 + [('적요', 2), ('전월', 2), ('가입', 2), ('탈퇴', 2), ('회원', 2)])
-    row([('', 0)] * 2 + [('회원', 3), (c['prev'], 3), (c['join'] or '-', 3), (c['quit'] or '-', 3), (c['now'], 3)])
+    row([('', 0)] + [('적요', 2), ('전월', 2), ('가입', 2), ('복귀', 2), ('탈퇴', 2), ('회원', 2)])
+    row([('', 0)] + [('회원', 3), (c['prev'], 3), (c['join'] or '-', 3), (c['back'] or '-', 3), (c['quit'] or '-', 3), (c['now'], 3)])
     n = row([('회원 수는 병가 · 총무 · 재무 포함', 13)] + [('', 13)] * 6); merges.append(f'A{n}:G{n}')
     return write_xlsx(f'{int(m)}월 결산', grid, [11, 34, 13, 9, 24, 13, 8], merges, freeze=False, heights=heights)

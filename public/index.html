@@ -261,6 +261,8 @@
   .c-병가{background:#E6EEFB;color:#1D4E9E;font-weight:700}
   .c-출장{background:#FFF0DC;color:#8A4B00;font-weight:700}
   .c-탈퇴{background:var(--coral-soft);color:var(--coral);font-weight:700}
+  .c-복귀{background:#EFE9FB;color:#5B3BA8;font-weight:700}
+  .b-back{color:#5B3BA8;background:#EFE9FB}
   .c-exempt{background:var(--field);color:var(--sub)}
   .c-none{background:var(--field);opacity:.45}
   .brow.left{opacity:.6}
@@ -797,6 +799,7 @@
           <span><i style="background:#D3EEDD"></i>선납</span>
           <span><i style="background:#E6EEFB"></i>병가</span>
           <span><i style="background:#FFF0DC"></i>출장</span>
+          <span><i style="background:#EFE9FB"></i>복귀</span>
           <span><i style="box-shadow:inset 0 0 0 1.5px var(--coral)"></i>미납</span>
         </div>
         <div class="bfoot" id="bFoot"></div>
@@ -1068,6 +1071,9 @@
             <button type="button" class="chip" data-st="출장">출장</button>
             <button type="button" class="chip" data-st="탈퇴">탈퇴</button>
           </div>
+        </div>
+        <div class="mrow hidden" id="msBackRow"><span id="msBackTxt"></span>
+          <button type="button" class="chip wide" id="msBack">복귀 처리</button>
         </div>
         <label class="sw"><span><b>회비 면제</b><small>총무·재무처럼 회비를 안 내는 회원</small></span><input type="checkbox" id="msExempt"></label>
       </div>
@@ -2010,7 +2016,13 @@ async function loadClub(){
     renderClub();
   } catch (e) { adminFail(e); }
 }
-function leftYm(m){ let l = null; for (const [ym, r] of Object.entries(C.fmap[m.id] || {})) if (r.kind === "탈퇴" && (!l || ym < l)) l = ym; return l; }
+// 탈퇴 → 복귀 기록 (m.backs = [{left_ym 탈퇴한 달, back_on 복귀한 날, due 회비 다시 내는 달}], 오래된 순)
+const lastBack = m => (m.backs || []).at(-1);
+const backIn = (m, ym) => (m.backs || []).find(b => b.back_on.slice(0, 7) === ym);
+const inGap = (m, ym) => (m.backs || []).some(b => b.left_ym <= ym && ym < b.back_on.slice(0, 7));   // 탈퇴한 달 ~ 복귀 전달
+const md = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
+// 아직 복귀하지 않은 탈퇴 달 (마지막 복귀 달보다 이른 탈퇴는 이미 끝난 것)
+function leftYm(m){ const from = lastBack(m)?.back_on.slice(0, 7) || ""; let l = null; for (const [ym, r] of Object.entries(C.fmap[m.id] || {})) if (r.kind === "탈퇴" && ym >= from && (!l || ym < l)) l = ym; return l; }
 function lastPaid(m){ let l = null; for (const [ym, r] of Object.entries(C.fmap[m.id] || {})) if (r.kind === "납부" && (!l || ym > l)) l = ym; return l; }
 function statusSince(m){ const rows = C.fmap[m.id] || {}; let ym = C.ym; while (rows[ymAdd(ym, -1)]?.kind === m.status) ym = ymAdd(ym, -1); return ym; }
 // 아직 안 낸 가장 이른 달 (마지막으로 낸 달 다음 달, 지난 병가·출장 달은 건너뜀)
@@ -2024,27 +2036,30 @@ function nextDue(m, paidOn){
     ym = ymAdd(lp, 1);
     while (ym < C.ym && ["병가", "출장"].includes(rows[ym]?.kind)) ym = ymAdd(ym, 1);
   }
-  const f = paidOn ? payFloor(paidOn) : "";
-  return f > ym ? f : ym;
+  const f = paidOn ? payFloor(paidOn) : "", due = lastBack(m)?.due || "";   // 복귀한 회원은 다시 내는 달부터
+  return [ym, f, due].sort().at(-1);
 }
 const fsPaidOn = () => (FS.dep?.received_at || C.today || "").slice(0, 10);   // 회비 처리 창: 입금한 날 기준
-// 한 칸의 상태 → { k: paid|pre|unpaid|exempt|병가|출장|탈퇴|none|future, t: 보이는 글자 }
+// 한 칸의 상태 → { k: paid|pre|unpaid|exempt|병가|출장|탈퇴|복귀|none|future, t: 보이는 글자, s: 아래 작은 글자 }
+// 복귀한 달: 15일 전 복귀 = 미납(낼 달)이면서 복귀 날짜 표시, 15일부터 = '복귀'(회비는 다음 달부터)
 function cellOf(m, ym){
-  const r = (C.fmap[m.id] || {})[ym];
+  const r = (C.fmap[m.id] || {})[ym], bk = backIn(m, ym);
   if (r) {
     if (r.kind !== "납부") return { k: r.kind, t: r.kind };
-    const p = r.paid_on || "";
-    return { k: p && p.slice(0, 7) < ym ? "pre" : "paid", t: p ? `${+p.slice(5, 7)}/${+p.slice(8, 10)}` : "납부" };
+    const p = r.paid_on || "", pre = p && p.slice(0, 7) < ym;
+    return { k: pre ? "pre" : "paid", t: p ? md(p) : "납부", s: pre ? "선납" : bk ? "복귀" : "" };
   }
   const left = leftYm(m);
   if ((left && ym > left) || ym < (m.since || "0000-00")) return { k: "none", t: "" };
+  if (inGap(m, ym)) return { k: "none", t: "-" };
+  if (bk && (bk.due > ym || ym !== C.ym || !["병가", "출장"].includes(m.status))) return { k: bk.due > ym ? "복귀" : m.exempt ? "exempt" : "unpaid", t: "복귀", s: md(bk.back_on) };
   if (m.exempt) return { k: "exempt", t: "면제" };
   if (ym > C.ym) return { k: "future", t: "" };
   if (ym === C.ym && (m.status === "병가" || m.status === "출장")) return { k: m.status, t: m.status };
   return { k: "unpaid", t: "미납" };
 }
 const BADGE = { paid: ["b-paid", "납부"], pre: ["b-paid", "선납"], unpaid: ["b-unpaid", "미납"], exempt: ["b-gray", "면제"],
-  병가: ["b-sick", "병가"], 출장: ["b-trip", "출장"], 탈퇴: ["b-gray", "탈퇴"], none: ["b-gray", "-"], future: ["b-gray", "-"] };
+  병가: ["b-sick", "병가"], 출장: ["b-trip", "출장"], 탈퇴: ["b-gray", "탈퇴"], 복귀: ["b-back", "복귀"], none: ["b-gray", "-"], future: ["b-gray", "-"] };
 function renderClub(){
   const ms = C.members, now = C.ym;
   const st = new Map(ms.map(m => [m.id, cellOf(m, now)]));
@@ -2052,7 +2067,7 @@ function renderClub(){
   // 납부 기준(이번 달 회비 낼 사람) = 현재 회원 − 회비 면제 − 이번 달 병가·출장 − 다음 달부터 회원(미리 낸 신입)
   const cur = ms.filter(m => m.status !== "탈퇴");
   const exempt = cur.filter(m => m.exempt), rest = cur.filter(m => !m.exempt);
-  const away = rest.filter(m => ["병가", "출장"].includes(st.get(m.id).k)), later = rest.filter(m => st.get(m.id).k === "none");
+  const away = rest.filter(m => ["병가", "출장"].includes(st.get(m.id).k)), later = rest.filter(m => ["none", "복귀"].includes(st.get(m.id).k));
   const target = rest.filter(m => !away.includes(m) && !later.includes(m));
   const paid = target.filter(m => ["paid", "pre"].includes(st.get(m.id).k));
   const sum = ms.reduce((s, m) => { const r = (C.fmap[m.id] || {})[now]; return s + (r?.kind === "납부" ? (r.amount || C.fee) : 0); }, 0);
@@ -2084,10 +2099,10 @@ function renderClub(){
   const list = ms.filter(m => f === "탈퇴" ? m.status === "탈퇴" : m.status !== "탈퇴" && (!f
     || (f === "임원" && m.role) || (f === "미납" && st.get(m.id).k === "unpaid") || (f === "병가·출장" && ["병가", "출장"].includes(m.status))));
   ul.innerHTML = list.length ? list.map(m => {
-    const c = st.get(m.id), [cls, txt] = BADGE[c.k] || ["b-gray", c.t], lp = lastPaid(m);
+    const c = st.get(m.id), [cls, txt] = BADGE[c.k] || ["b-gray", c.t], lp = lastPaid(m), bk = lastBack(m);
     const sub = m.status === "탈퇴" ? `${ymLab(leftYm(m) || now)} 탈퇴`
       : m.status !== "활동" ? `${ymLab(statusSince(m))}부터 ${m.status}`
-      : m.exempt ? "회비 면제" : lp ? `${ymLab(lp)}까지 납부` : "납부 기록 없음";
+      : m.exempt ? "회비 면제" : bk && (!lp || lp < bk.due) ? `${md(bk.back_on)} 복귀 · ${ymLab(bk.due)}부터 회비` : lp ? `${ymLab(lp)}까지 납부` : "납부 기록 없음";
     return `<li class="item mem${m.status === "탈퇴" ? " left" : ""}" data-mid="${m.id}">
       <span class="ava">${esc(m.name.slice(0, 1))}</span>
       <span class="who"><b>${esc(m.name)}</b>${m.role ? `<i class="role">${esc(m.role)}</i>` : ""}<span>${sub}</span></span>
@@ -2107,12 +2122,13 @@ function renderBoard(){
   const [y, h] = C.half.split("-"), start = `${y}-${h === "1" ? "01" : "07"}`;
   const yms = Array.from({ length: 6 }, (_, i) => ymAdd(start, i)), end = yms[5];
   $("bLabel").textContent = `${y}년 ${h === "1" ? "상반기 (1~6월)" : "하반기 (7~12월)"}`;
-  const ms = C.members.filter(m => { const l = leftYm(m); return !(l && l < start) && (m.since || start) <= end; });
+  const ms = C.members.filter(m => { const l = leftYm(m); return !(l && l < start) && (m.since || start) <= end
+    && !yms.every(ym => inGap(m, ym) && !(C.fmap[m.id] || {})[ym]); });   // 반년 내내 탈퇴 상태였으면 안 보임
   const head = `<div class="brow bhead"><span class="bn">이름</span>${yms.map(ym => `<span${ym === C.ym ? ' class="cur"' : ""}>${+ym.slice(5)}월</span>`).join("")}</div>`;
   $("board").innerHTML = head + (ms.length ? ms.map(m => `<div class="brow${m.status === "탈퇴" ? " left" : ""}">
     <span class="bn"><b>${esc(m.name)}</b>${m.role ? `<i>${esc(m.role)}</i>` : ""}</span>
     ${yms.map(ym => { const c = cellOf(m, ym);
-      return `<button type="button" class="bc c-${c.k}" data-bm="${m.id}" data-ym="${ym}" aria-label="${esc(m.name)} ${+ym.slice(5)}월 ${c.k === "pre" ? c.t + " 선납" : c.t || "비어 있음"}">${c.k === "pre" ? `${c.t}<small>선납</small>` : c.t || (c.k === "future" ? "·" : "")}</button>`; }).join("")}
+      return `<button type="button" class="bc c-${c.k}" data-bm="${m.id}" data-ym="${ym}" aria-label="${esc(m.name)} ${+ym.slice(5)}월 ${c.s ? `${c.t} ${c.s}${c.k === "unpaid" ? " 미납" : ""}` : c.t || "비어 있음"}">${c.s ? `${c.t}<small>${c.s}</small>` : c.t || (c.k === "future" ? "·" : "")}</button>`; }).join("")}
   </div>`).join("") : `<p class="empty" style="padding:40px 0">이 기간에 회원이 없어요</p>`);
   const unpaid = C.members.filter(m => m.status !== "탈퇴" && cellOf(m, C.ym).k === "unpaid").length;
   $("bFoot").innerHTML = `<span>${+C.ym.slice(5)}월 미납 <b class="coral">${unpaid}명</b></span><span>${y}년분 회비 <b>${won(yearSum(y))}</b></span>`;
@@ -2153,8 +2169,28 @@ function openMember(m){
   $("msRoleNew").value = ""; $("msRoleAdd").classList.add("hidden");
   $("msDel").classList.toggle("hidden", !m);
   if ($("msDel").classList.contains("arm")) { $("msDel").classList.remove("arm"); $("msDel").textContent = "회원 삭제"; }
+  const bk = m && lastBack(m);
+  if (bk) $("msSub").textContent += ` · ${shortDate(bk.back_on)} 복귀`;
+  $("msBackRow").classList.toggle("hidden", m?.status !== "탈퇴");
+  backReset();
   renderMs(); $("memSheet").classList.remove("hidden");
 }
+/* 탈퇴 회원 복귀: 오늘 날짜로 기록 (15일 전이면 이번 달부터, 15일부터는 다음 달부터 회비) */
+let backTimer = 0;
+function backReset(){
+  clearTimeout(backTimer); $("msBack").classList.remove("on"); $("msBack").textContent = "복귀 처리";
+  $("msBackTxt").textContent = `오늘(${md(C.today)}) 복귀하면 ${ymLab(payFloor(C.today))}부터 회비를 내요`;
+}
+$("msBack").addEventListener("click", async () => {
+  const b = $("msBack");
+  if (!b.classList.contains("on")) { b.classList.add("on"); b.textContent = `${md(C.today)} 복귀로 기록해요. 한 번 더`; backTimer = setTimeout(backReset, 2500); return; }
+  clearTimeout(backTimer); b.disabled = true;
+  try {
+    const r = await api("/api/admin/members/back", { id: MS.id });
+    $("memSheet").classList.add("hidden"); toast(`${r.name} ${md(r.back)} 복귀 · ${ymLab(r.due)}부터 회비`); loadClub();
+  } catch (e) { adminFail(e); }
+  finally { b.disabled = false; backReset(); }
+});
 function renderMs(){
   $("msRoles").innerHTML = ["", ...C.roles].map(r => `<button type="button" class="chip${MS.role === r ? " on" : ""}" data-role="${esc(r)}">${r ? esc(r) : "없음"}</button>`).join("")
     + `<button type="button" class="chip add" data-roleadd="1">+ 역할 추가</button>`;
@@ -2177,8 +2213,8 @@ $("msExempt").addEventListener("change", e => { MS.exempt = e.target.checked; })
 $("msSave").addEventListener("click", async () => {
   const name = $("msName").value.trim(); if (!name) return toast("이름을 입력해주세요");
   try {
-    await api("/api/admin/members/save", { id: MS.id, name, role: MS.role, status: MS.status, exempt: MS.exempt });
-    $("memSheet").classList.add("hidden"); toast(MS.id ? "저장했어요" : `${name} 회원을 추가했어요`); loadClub();
+    const r = await api("/api/admin/members/save", { id: MS.id, name, role: MS.role, status: MS.status, exempt: MS.exempt });
+    $("memSheet").classList.add("hidden"); toast(r.back ? `${name} ${md(r.back)} 복귀로 저장했어요` : MS.id ? "저장했어요" : `${name} 회원을 추가했어요`); loadClub();
   } catch (e) { adminFail(e); }
 });
 $("msDel").addEventListener("click", async () => {
@@ -2194,10 +2230,10 @@ function openCell(m, ym){
   const r = (C.fmap[m.id] || {})[ym];
   Object.assign(CS, { m, ym, kind: r ? r.kind : "", date: r?.paid_on || C.today });
   $("csTitle").textContent = `${m.name} · ${ym.slice(0, 4)}년 ${+ym.slice(5)}월`;
-  $("csSub").textContent = r?.kind === "납부" && r.paid_on ? `${+r.paid_on.slice(5, 7)}/${+r.paid_on.slice(8, 10)} 납부${r.paid_on.slice(0, 7) < ym ? " (선납)" : ""}` : "이 달 회비 상태를 골라주세요";
+  $("csSub").textContent = r?.kind === "납부" && r.paid_on ? `${+r.paid_on.slice(5, 7)}/${+r.paid_on.slice(8, 10)} 납부${r.paid_on.slice(0, 7) < ym ? " (선납)" : ""}` : backIn(m, ym) ? `${md(backIn(m, ym).back_on)} 복귀 · ${ymLab(backIn(m, ym).due)}부터 회비` : "이 달 회비 상태를 골라주세요";
   renderCs(); $("cSheet").classList.remove("hidden");
 }
-const csClearLabel = () => CS.ym > C.ym ? "취소" : "미납";   // 다음 달 이후는 '취소'(지우면 - 로 보임), 이번 달·지난 달은 '미납'
+const csClearLabel = () => CS.ym > C.ym || inGap(CS.m, CS.ym) || backIn(CS.m, CS.ym)?.due > CS.ym ? "취소" : "미납";   // 탈퇴~복귀 사이도 낼 달이 아니라 '취소'   // 다음 달 이후는 '취소'(지우면 - 로 보임), 이번 달·지난 달은 '미납'
 function renderCs(){
   $("csClear").textContent = csClearLabel();
   document.querySelectorAll("#csKinds [data-k]").forEach(b => b.classList.toggle("on", b.dataset.k === CS.kind));
@@ -2358,9 +2394,9 @@ function reportHtml(r){
       <tr class="tot"><td class="c">소계</td><td></td><td class="r">${n(r.income)}</td><td class="c">소계</td><td></td><td class="r">${n(r.spend)}</td><td></td></tr>
     </table>
     <div class="etc"><b>[기타사항]</b>
-      <ul>${who("신입회원", r.new)}${who("탈퇴", r.quit)}${who("병가", r.sick)}${who("출장", r.trip)}</ul>
-      <table class="cnt"><tr><th>적요</th><th>전월</th><th>가입</th><th>탈퇴</th><th>회원</th></tr>
-        <tr><td class="c">회원</td><td class="c">${c.prev}</td><td class="c">${c.join || "-"}</td><td class="c">${c.quit || "-"}</td><td class="c">${c.now}</td></tr></table>
+      <ul>${who("신입회원", r.new)}${r.came.length ? who("복귀", r.came) : ""}${who("탈퇴", r.quit)}${who("병가", r.sick)}${who("출장", r.trip)}</ul>
+      <table class="cnt"><tr><th>적요</th><th>전월</th><th>가입</th><th>복귀</th><th>탈퇴</th><th>회원</th></tr>
+        <tr><td class="c">회원</td><td class="c">${c.prev}</td><td class="c">${c.join || "-"}</td><td class="c">${c.back || "-"}</td><td class="c">${c.quit || "-"}</td><td class="c">${c.now}</td></tr></table>
       <div class="note">회원 수는 병가 · 총무 · 재무 포함</div>
     </div>`;
 }
